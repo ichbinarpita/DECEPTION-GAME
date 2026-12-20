@@ -17,6 +17,7 @@ export default function LobbyScreen() {
     clearError,
     toggleReady,
     updatePreset,
+    manageBots,
     startMatch,
     leaveToHome,
     blockUser,
@@ -105,9 +106,24 @@ export default function LobbyScreen() {
                 <Text style={styles.playerName}>
                   {p.displayName} {p.isHost ? '★' : ''}
                 </Text>
+                {p.isBot && (
+                  <Text
+                    style={{
+                      color: COLORS.violet,
+                      backgroundColor: COLORS.violetBg,
+                      paddingHorizontal: 6,
+                      paddingVertical: 2,
+                      borderRadius: 5,
+                      fontSize: 9,
+                      fontWeight: '800',
+                    }}
+                  >
+                    AI BOT
+                  </Text>
+                )}
               </View>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                {p.userId !== user.id && (
+                {p.userId !== user.id && !p.isBot && (
                   <Pressable
                     onPress={() =>
                       setReportTarget({ userId: p.userId, name: p.displayName })
@@ -133,6 +149,55 @@ export default function LobbyScreen() {
             </View>
           ))}
         </View>
+
+        {isHost && (
+          <View style={styles.card}>
+            <Text style={styles.sectionTitle}>
+              AI Bot Fill Controls (Difficulty: {lobby.botDifficulty})
+            </Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              <Pressable
+                disabled={lobby.players.length >= lobby.maxPlayers}
+                style={[styles.presetBtn, { minWidth: '45%' }, lobby.players.length >= lobby.maxPlayers && styles.disabled]}
+                onPress={() => manageBots({ action: 'add' })}
+              >
+                <Text style={[styles.presetLabel, { color: COLORS.violet }]}>+ Add AI Bot</Text>
+              </Pressable>
+              <Pressable
+                disabled={!lobby.players.some((p) => p.isBot)}
+                style={[styles.presetBtn, { minWidth: '45%' }, !lobby.players.some((p) => p.isBot) && styles.disabled]}
+                onPress={() => manageBots({ action: 'remove' })}
+              >
+                <Text style={[styles.presetLabel, { color: COLORS.crimson }]}>− Remove Bot</Text>
+              </Pressable>
+              <Pressable
+                style={[styles.presetBtn, { minWidth: '45%' }]}
+                onPress={() => manageBots({ action: 'fill', targetCount: 4 })}
+              >
+                <Text style={[styles.presetLabel, { color: COLORS.cyan }]}>Fill to 4</Text>
+              </Pressable>
+              <Pressable
+                style={[styles.presetBtn, { minWidth: '45%' }]}
+                onPress={() => manageBots({ action: 'fill', targetCount: 6 })}
+              >
+                <Text style={[styles.presetLabel, { color: COLORS.cyan }]}>Fill to 6</Text>
+              </Pressable>
+              <Pressable
+                style={[styles.presetBtn, { width: '100%' }]}
+                onPress={() =>
+                  manageBots({
+                    action: 'difficulty',
+                    difficulty: lobby.botDifficulty === 'CASUAL' ? 'SHARP' : 'CASUAL',
+                  })
+                }
+              >
+                <Text style={[styles.presetLabel, { color: COLORS.amber, textAlign: 'center' }]}>
+                  Toggle AI Difficulty: {lobby.botDifficulty} (Tap to switch)
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        )}
 
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>

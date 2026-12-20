@@ -23,6 +23,7 @@ interface PinboardProps {
   chatMessages: ChatItem[];
   whisperMessages: ChatItem[];
   analystAudited: boolean;
+  readyToVoteSent?: boolean;
   colorblindMode?: boolean;
   onShareClue: (clueId: string, redactField?: 'actor' | 'room' | 'timeWindow') => void;
   onForgeClue: (clueId: string, field: 'actor' | 'room', fakeValue: string) => void;
@@ -30,6 +31,7 @@ interface PinboardProps {
   onAnalystAudit: (clueId: string) => void;
   onSendChat: (text: string) => void;
   onSendWhisper: (targetPlayerId: string, text: string) => void;
+  onReadyToVote: () => void;
   onBlockUser: (userId: string) => void;
   onReportPlayer: (
     reportedUserId: string,
@@ -43,6 +45,7 @@ export function Pinboard({
   chatMessages,
   whisperMessages,
   analystAudited,
+  readyToVoteSent = false,
   colorblindMode = false,
   onShareClue,
   onForgeClue,
@@ -50,6 +53,7 @@ export function Pinboard({
   onAnalystAudit,
   onSendChat,
   onSendWhisper,
+  onReadyToVote,
   onBlockUser,
   onReportPlayer,
 }: PinboardProps) {
@@ -97,11 +101,39 @@ export function Pinboard({
           <Text style={styles.paneTitle}>
             EVIDENCE PINBOARD ({snapshot.pinnedClues.length})
           </Text>
-          {snapshot.myState.forgeCharges > 0 && (
-            <Text style={styles.forgeBadge}>
-              Forge Charges: {snapshot.myState.forgeCharges}
-            </Text>
-          )}
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            {snapshot.myState.forgeCharges > 0 && (
+              <Text style={styles.forgeBadge}>
+                Forge: {snapshot.myState.forgeCharges}
+              </Text>
+            )}
+            {!snapshot.myState.isContained && (
+              <Pressable
+                disabled={readyToVoteSent}
+                style={[
+                  {
+                    backgroundColor: readyToVoteSent ? COLORS.emeraldBg : COLORS.amberBg,
+                    borderWidth: 1,
+                    borderColor: readyToVoteSent ? COLORS.emerald : COLORS.amber,
+                    borderRadius: 7,
+                    paddingHorizontal: 8,
+                    paddingVertical: 3,
+                  },
+                ]}
+                onPress={onReadyToVote}
+              >
+                <Text
+                  style={{
+                    color: readyToVoteSent ? COLORS.emerald : COLORS.amber,
+                    fontSize: 10,
+                    fontWeight: '800',
+                  }}
+                >
+                  {readyToVoteSent ? '✓ Ready' : 'Ready to Vote'}
+                </Text>
+              </Pressable>
+            )}
+          </View>
         </View>
         <ScrollView contentContainerStyle={styles.clueList}>
           {snapshot.pinnedClues.length === 0 ? (

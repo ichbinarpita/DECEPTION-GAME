@@ -9,11 +9,14 @@ import type {
   TruthTimelinePayload,
 } from './types.js';
 
+export type BotDifficulty = 'CASUAL' | 'SHARP';
+
 export interface PublicLobbySnapshot {
   roomId: string;
   roomCode: string;
   hostUserId: string;
   preset: ChaosPreset;
+  botDifficulty: BotDifficulty;
   maxPlayers: number;
   status: 'LOBBY' | 'IN_MATCH' | 'ENDED';
   matchId: string | null;
@@ -23,6 +26,7 @@ export interface PublicLobbySnapshot {
     isReady: boolean;
     isConnected: boolean;
     isHost: boolean;
+    isBot: boolean;
   }>;
 }
 
@@ -66,6 +70,7 @@ export interface ClientToServerEvents {
     text: string;
   }) => void;
   'vote:cast': (p: { clientActionId: string; targetPlayerId: string | 'SKIP' }) => void;
+  'discussion:ready_to_vote': (p: { clientActionId: string }) => void;
 }
 
 export interface ServerToClientEvents {

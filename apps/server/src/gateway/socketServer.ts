@@ -4,6 +4,7 @@ import express, { type Request, type Response } from 'express';
 import { Server as SocketIOServer, type Socket } from 'socket.io';
 import { z } from 'zod';
 import {
+  BotDifficultySchema,
   ChaosPresetSchema,
   ClientEventSchemas,
   type ClientToServerEvents,
@@ -47,6 +48,18 @@ const DailyCaseSubmitSchema = z.object({
   caseDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   selectedSuspectId: z.string().min(1).max(64),
   elapsedSec: z.number().finite().min(0).max(300),
+});
+
+const BotsManageSchema = z.object({
+  action: z.enum(['add', 'remove', 'fill', 'difficulty']),
+  targetCount: z.number().int().min(4).max(8).optional(),
+  difficulty: BotDifficultySchema.optional(),
+});
+
+const SoloRoomSchema = z.object({
+  targetSize: z.union([z.literal(4), z.literal(6)]).optional().default(4),
+  preset: ChaosPresetSchema.optional().default('STANDARD'),
+  botDifficulty: BotDifficultySchema.optional().default('CASUAL'),
 });
 
 const ModerationReportSchema = z.object({
@@ -265,6 +278,70 @@ export async function createDeceptionServer(
         room: roomService.toPublicLobby(room),
         reconnectToken,
       });
+    } catch (err) {
+      sendRoomError(res, err);
+    }
+  });
+
+  app.post('/rooms/solo', async (req, res) => {
+    const auth = requireGuestAuth(req, res);
+    if (!auth) return;
+    const parsed = SoloRoomSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
+      return;
+    }
+    try {
+      const room = await roomService.createRoom(
+        auth,
+        parsed.data.preset,
+        parsed.data.targetSize,
+        parsed.data.botDifficulty
+      );
+      roomService.fillBotsTo(room.roomCode, auth.userId, parsed.data.targetSize);
+      const { room: startedRoom } = await roomService.startMatch(room.roomCode, auth.userId);
+      const reconnectToken = signReconnectToken(
+        auth.userId,
+        startedRoom.roomCode,
+        auth.displayName,
+        jwtSecret
+      );
+      res.status(201).json({
+        room: roomService.toPublicLobby(startedRoom),
+        matchId: startedRoom.matchId,
+        reconnectToken,
+      });
+    } catch (err) {
+      sendRoomError(res, err);
+    }
+  });
+
+  app.post('/rooms/:code/bots', (req, res) => {
+    const auth = requireGuestAuth(req, res);
+    if (!auth) return;
+    const parsed = BotsManageSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
+      return;
+    }
+    const code = String(req.params.code);
+    try {
+      let room: RoomRecord;
+      if (parsed.data.action === 'add') {
+        room = roomService.addBot(code, auth.userId);
+      } else if (parsed.data.action === 'remove') {
+        room = roomService.removeBot(code, auth.userId);
+      } else if (parsed.data.action === 'fill') {
+        room = roomService.fillBotsTo(code, auth.userId, parsed.data.targetCount ?? 4);
+      } else {
+        room = roomService.setBotDifficulty(
+          code,
+          auth.userId,
+          parsed.data.difficulty ?? 'CASUAL'
+        );
+      }
+      emitLobbyUpdate(room);
+      res.json({ room: roomService.toPublicLobby(room) });
     } catch (err) {
       sendRoomError(res, err);
     }
@@ -731,6 +808,39 @@ export async function createDeceptionServer(
       runEngineAction(p.clientActionId, (room) =>
         room.engine!.castVote(session.userId, p.targetPlayerId, p.clientActionId)
       );
+    });
+
+    socket.on('discussion:ready_to_vote', (raw) => {
+      const p = guardPacket(
+        'discussion:ready_to_vote',
+        ClientEventSchemas['discussion:ready_to_vote'],
+        raw
+      );
+      if (!p) return;
+      const room = session.roomCode
+        ? roomService.getRoomByCode(session.roomCode)
+        : roomService.getRoomForUser(session.userId);
+      if (!room || !room.engine) {
+        socket.emit('match:error', {
+          clientActionId: p.clientActionId,
+          code: 'NO_ACTIVE_MATCH',
+          message: 'No active match',
+        });
+        return;
+      }
+      try {
+        const res = roomService.markReadyToVote(room.roomCode, session.userId);
+        if (res.fastForwarded) {
+          void roomService.syncPersistence(room);
+          handleRoomEvents(room, res.events);
+        }
+      } catch (err) {
+        socket.emit('match:error', {
+          clientActionId: p.clientActionId,
+          code: err instanceof RoomServiceError ? err.code : 'ACTION_REJECTED',
+          message: err instanceof Error ? err.message : 'Unable to mark ready to vote',
+        });
+      }
     });
 
     socket.on('disconnect', () => {

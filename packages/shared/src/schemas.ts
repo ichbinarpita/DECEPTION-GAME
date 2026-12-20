@@ -127,6 +127,12 @@ export const VoteCastSchema = z.object({
   targetPlayerId: z.union([z.literal('SKIP'), IdSchema]),
 });
 
+export const DiscussionReadyToVoteSchema = z.object({
+  clientActionId: ClientActionIdSchema,
+});
+
+export const BotDifficultySchema = z.enum(['CASUAL', 'SHARP']);
+
 export const ClientEventSchemas = {
   'room:reconnect': RoomReconnectSchema,
   'action:move': ActionMoveSchema,
@@ -141,4 +147,5 @@ export const ClientEventSchemas = {
   'chat:message': ChatMessageSchema,
   'chat:whisper': ChatWhisperSchema,
   'vote:cast': VoteCastSchema,
+  'discussion:ready_to_vote': DiscussionReadyToVoteSchema,
 } as const;

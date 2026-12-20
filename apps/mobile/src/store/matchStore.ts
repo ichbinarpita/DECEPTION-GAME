@@ -3,6 +3,7 @@ import Constants from 'expo-constants';
 import { create } from 'zustand';
 import { io, type Socket } from 'socket.io-client';
 import type {
+  BotDifficulty,
   ChaosPreset,
   ClientMatchSnapshot,
   ClientToServerEvents,
@@ -117,6 +118,7 @@ interface MatchStoreState {
   blockedUserIds: string[];
   dailyStreak: number;
   profileSummary: ProfileSummary | null;
+  readyToVoteSent: boolean;
 
   setServerUrl: (url: string) => void;
   clearError: () => void;
@@ -126,11 +128,22 @@ interface MatchStoreState {
 
   loginGuest: (displayName: string) => Promise<boolean>;
   createRoom: (preset?: ChaosPreset) => Promise<boolean>;
+  startSoloMatch: (
+    targetSize: 4 | 6,
+    botDifficulty: BotDifficulty,
+    preset?: ChaosPreset
+  ) => Promise<boolean>;
+  manageBots: (payload: {
+    action: 'add' | 'remove' | 'fill' | 'difficulty';
+    targetCount?: number;
+    difficulty?: BotDifficulty;
+  }) => Promise<void>;
   joinRoom: (roomCode: string) => Promise<boolean>;
   toggleReady: (isReady: boolean) => Promise<void>;
   updatePreset: (preset: ChaosPreset) => Promise<void>;
   startMatch: () => Promise<boolean>;
   rematchRoom: () => Promise<boolean>;
+  markReadyToVote: () => void;
 
   fetchDailyCase: () => Promise<DailyCasePayload | null>;
   submitDailyCase: (
@@ -229,6 +242,7 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
     blockedUserIds: [],
     dailyStreak: 0,
     profileSummary: null,
+    readyToVoteSent: false,
 
     setServerUrl: (url) => set({ serverUrl: url }),
     clearError: () => set({ errorBanner: null }),
@@ -302,6 +316,62 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
         showError(err instanceof Error ? err.message : 'Could not create room');
         set({ loading: false });
         return false;
+      }
+    },
+
+    startSoloMatch: async (targetSize, botDifficulty, preset = 'STANDARD') => {
+      const { token, serverUrl } = get();
+      if (!token) {
+        showError('Sign in first.');
+        return false;
+      }
+      set({ loading: true, errorBanner: null });
+      try {
+        const res = await apiJson<{
+          room: PublicLobbySnapshot;
+          matchId: string;
+          reconnectToken: string;
+        }>(
+          `${normalizeServerUrl(serverUrl)}/rooms/solo`,
+          'POST',
+          { targetSize, botDifficulty, preset },
+          token
+        );
+        set({
+          lobby: res.room,
+          reconnectToken: res.reconnectToken,
+          snapshot: null,
+          truthTimeline: null,
+          chatMessages: [],
+          whisperMessages: [],
+          myVoteTarget: null,
+          medicShieldTarget: null,
+          analystAudited: false,
+          readyToVoteSent: false,
+          loading: false,
+        });
+        get().connectSocket();
+        return true;
+      } catch (err) {
+        showError(err instanceof Error ? err.message : 'Could not launch Solo match');
+        set({ loading: false });
+        return false;
+      }
+    },
+
+    manageBots: async (payload) => {
+      const { token, serverUrl, lobby } = get();
+      if (!token || !lobby) return;
+      try {
+        const res = await apiJson<{ room: PublicLobbySnapshot }>(
+          `${normalizeServerUrl(serverUrl)}/rooms/${lobby.roomCode}/bots`,
+          'POST',
+          payload,
+          token
+        );
+        set({ lobby: res.room });
+      } catch (err) {
+        showError(err instanceof Error ? err.message : 'Could not update AI bots');
       }
     },
 
@@ -553,12 +623,14 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
 
       socket.on('match:snapshot', (snapshot) => {
         const prev = get().snapshot;
-        // Reset per-round local selection markers when entering a new Voting round
+        // Reset per-round local selection markers when entering Voting / leaving Discussion
         const resetVote =
-          prev && (prev.phase !== 'VOTING' && snapshot.phase === 'VOTING')
+          prev && prev.phase !== 'VOTING' && snapshot.phase === 'VOTING'
             ? { myVoteTarget: null }
             : {};
-        set({ snapshot, ...resetVote });
+        const resetReady =
+          prev && prev.phase !== snapshot.phase ? { readyToVoteSent: false } : {};
+        set({ snapshot, ...resetVote, ...resetReady });
       });
 
       socket.on('match:phase_change', (payload) => {
@@ -756,6 +828,14 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
         targetPlayerId,
       });
       set({ myVoteTarget: targetPlayerId });
+    },
+
+    markReadyToVote: () => {
+      activeSocket?.emit('discussion:ready_to_vote', {
+        clientActionId: generateActionId(),
+      });
+      set({ readyToVoteSent: true });
+      showAlert('Marked Ready to Vote — waiting on other human players.');
     },
   };
 });

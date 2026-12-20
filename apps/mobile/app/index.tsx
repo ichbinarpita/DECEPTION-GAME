@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import type { BotDifficulty } from '@deception/shared';
 import { DailyCaseModal } from '../src/components/DailyCaseModal';
 import { HowToPlayModal } from '../src/components/HowToPlayModal';
 import { useMatchStore } from '../src/store/matchStore';
@@ -28,6 +29,7 @@ export default function HomeScreen() {
     clearError,
     loginGuest,
     createRoom,
+    startSoloMatch,
     joinRoom,
     fetchDailyCase,
     submitDailyCase,
@@ -35,6 +37,8 @@ export default function HomeScreen() {
 
   const [displayName, setDisplayName] = useState(user?.displayName ?? '');
   const [roomCode, setRoomCode] = useState('');
+  const [soloSize, setSoloSize] = useState<4 | 6>(4);
+  const [soloDifficulty, setSoloDifficulty] = useState<BotDifficulty>('CASUAL');
   const [showServerConfig, setShowServerConfig] = useState(false);
   const [showDailyCase, setShowDailyCase] = useState(false);
   const [showHowToPlay, setShowHowToPlay] = useState(false);
@@ -42,6 +46,13 @@ export default function HomeScreen() {
   const ensureSignedIn = async (): Promise<boolean> => {
     if (user) return true;
     return loginGuest(displayName);
+  };
+
+  const handlePlaySolo = async () => {
+    const authed = await ensureSignedIn();
+    if (!authed) return;
+    const ok = await startSoloMatch(soloSize, soloDifficulty, 'STANDARD');
+    if (ok) router.push('/match');
   };
 
   const handleCreate = async () => {
@@ -149,6 +160,59 @@ export default function HomeScreen() {
         </View>
 
         <View style={styles.card}>
+          {/* 1P Solo Mode vs AI Bots */}
+          <Text style={styles.label}>PLAY SOLO (1P vs AI BOTS)</Text>
+          <View style={styles.chipRow}>
+            {([4, 6] as const).map((sz) => (
+              <Pressable
+                key={sz}
+                style={[styles.modeChip, soloSize === sz && styles.modeChipActive]}
+                onPress={() => setSoloSize(sz)}
+              >
+                <Text
+                  style={[styles.modeChipText, soloSize === sz && { color: COLORS.amber }]}
+                >
+                  {sz}-Agent
+                </Text>
+              </Pressable>
+            ))}
+            {(['CASUAL', 'SHARP'] as const).map((diff) => (
+              <Pressable
+                key={diff}
+                style={[styles.modeChip, soloDifficulty === diff && styles.modeChipActive]}
+                onPress={() => setSoloDifficulty(diff)}
+              >
+                <Text
+                  style={[
+                    styles.modeChipText,
+                    soloDifficulty === diff && { color: COLORS.amber },
+                  ]}
+                >
+                  {diff === 'CASUAL' ? 'Casual' : 'Sharp'}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          <Pressable
+            disabled={loading}
+            style={[styles.soloBtn, loading && styles.disabled]}
+            onPress={handlePlaySolo}
+          >
+            {loading ? (
+              <ActivityIndicator color="#060A13" />
+            ) : (
+              <Text style={styles.soloBtnText}>
+                ▶ Play Solo (1P + {soloSize - 1} AI Bots)
+              </Text>
+            )}
+          </Pressable>
+
+          <View style={styles.orRow}>
+            <View style={styles.orLine} />
+            <Text style={styles.orText}>MULTIPLAYER (2P / 3P / 4P+)</Text>
+            <View style={styles.orLine} />
+          </View>
+
           <Pressable
             disabled={loading}
             style={[styles.primaryBtn, loading && styles.disabled]}
@@ -157,15 +221,9 @@ export default function HomeScreen() {
             {loading ? (
               <ActivityIndicator color="#060A13" />
             ) : (
-              <Text style={styles.primaryBtnText}>Create Private Room</Text>
+              <Text style={styles.primaryBtnText}>Create Room (2P / 3P / 4P+)</Text>
             )}
           </Pressable>
-
-          <View style={styles.orRow}>
-            <View style={styles.orLine} />
-            <Text style={styles.orText}>OR JOIN VIA CODE</Text>
-            <View style={styles.orLine} />
-          </View>
 
           <TextInput
             style={[styles.input, styles.codeInput]}
@@ -185,7 +243,7 @@ export default function HomeScreen() {
             ]}
             onPress={handleJoin}
           >
-            <Text style={styles.secondaryBtnText}>Join Room</Text>
+            <Text style={styles.secondaryBtnText}>Join via Code</Text>
           </Pressable>
         </View>
 
@@ -295,6 +353,25 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   primaryBtnText: { color: '#060A13', fontWeight: '900', fontSize: 15 },
+  chipRow: { flexDirection: 'row', gap: 6 },
+  modeChip: {
+    flex: 1,
+    paddingVertical: 7,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: COLORS.glassBorder,
+    backgroundColor: 'rgba(11,18,32,0.9)',
+    alignItems: 'center',
+  },
+  modeChipActive: { borderColor: COLORS.amber, backgroundColor: COLORS.amberBg },
+  modeChipText: { color: COLORS.textMuted, fontSize: 11, fontWeight: '800' },
+  soloBtn: {
+    backgroundColor: COLORS.amber,
+    borderRadius: 12,
+    paddingVertical: 13,
+    alignItems: 'center',
+  },
+  soloBtnText: { color: '#060A13', fontWeight: '900', fontSize: 14 },
   secondaryBtn: {
     backgroundColor: COLORS.emeraldBg,
     borderWidth: 1,

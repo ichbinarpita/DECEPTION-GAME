@@ -639,6 +639,17 @@ export class MatchEngine {
     return this.tick(this.state.nowMs + Math.max(0, deltaMs));
   }
 
+  /**
+   * Immediately skips the remaining Discussion timer into Voting (used when all
+   * active human players tap "Ready to Vote").
+   */
+  public fastForwardToVoting(): EngineDomainEvent[] {
+    if (this.state.phase !== 'DISCUSSION') return [];
+    const events: EngineDomainEvent[] = [];
+    this.transitionTo('VOTING', events);
+    return events;
+  }
+
   public move(
     playerId: string,
     targetRoom: RoomId,

@@ -1,5 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import type { ChaosPreset } from '@deception/shared';
+import type { BotDifficulty, ChaosPreset } from '@deception/shared';
+import { BOT_CALLSIGNS, LiveBotManager } from '../bots/LiveBotManager.js';
 import type { EventStore } from '../db/EventStore.js';
 import {
   MatchEngine,
@@ -15,6 +16,7 @@ export interface RoomMember {
   displayName: string;
   isReady: boolean;
   isConnected: boolean;
+  isBot: boolean;
   joinedAtMs: number;
 }
 
@@ -23,6 +25,7 @@ export interface RoomRecord {
   roomCode: string;
   hostUserId: string;
   preset: ChaosPreset;
+  botDifficulty: BotDifficulty;
   maxPlayers: number;
   status: 'LOBBY' | 'IN_MATCH' | 'ENDED';
   members: Map<string, RoomMember>;
@@ -31,6 +34,7 @@ export interface RoomRecord {
   engine: MatchEngine | null;
   lastPersistedGtCount: number;
   truthTimelineBroadcasted: boolean;
+  readyToVoteIds: Set<string>;
   createdAtMs: number;
 }
 
@@ -39,6 +43,7 @@ export interface PublicLobbyState {
   roomCode: string;
   hostUserId: string;
   preset: ChaosPreset;
+  botDifficulty: BotDifficulty;
   maxPlayers: number;
   status: 'LOBBY' | 'IN_MATCH' | 'ENDED';
   matchId: string | null;
@@ -48,6 +53,7 @@ export interface PublicLobbyState {
     isReady: boolean;
     isConnected: boolean;
     isHost: boolean;
+    isBot: boolean;
   }>;
 }
 
@@ -64,6 +70,7 @@ export class RoomServiceError extends Error {
 export class RoomService {
   private readonly roomsByCode = new Map<string, RoomRecord>();
   private readonly userActiveRoom = new Map<string, string>();
+  public readonly liveBotManager = new LiveBotManager();
   private tickTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
@@ -91,10 +98,23 @@ export class RoomService {
       for (const room of this.roomsByCode.values()) {
         if (!room.engine || room.status !== 'IN_MATCH') continue;
         const events = room.engine.tick(now);
+        if (room.matchId && room.engine.getPhase() !== 'ENDED') {
+          const botEvents = this.liveBotManager.stepMatch(
+            room.matchId,
+            room.engine,
+            room.botDifficulty,
+            now
+          );
+          events.push(...botEvents);
+        }
+        if (room.engine.getPhase() !== 'DISCUSSION') {
+          room.readyToVoteIds.clear();
+        }
         if (events.length > 0) {
           void this.syncPersistence(room);
           if (room.engine.getPhase() === 'ENDED') {
             room.status = 'ENDED';
+            if (room.matchId) this.liveBotManager.clearMatch(room.matchId);
           }
           this.onRoomEvents?.(room, events);
         }
@@ -129,6 +149,7 @@ export class RoomService {
       roomCode: room.roomCode,
       hostUserId: room.hostUserId,
       preset: room.preset,
+      botDifficulty: room.botDifficulty,
       maxPlayers: room.maxPlayers,
       status: room.status,
       matchId: room.matchId,
@@ -140,6 +161,7 @@ export class RoomService {
           isReady: m.isReady,
           isConnected: m.isConnected,
           isHost: m.userId === room.hostUserId,
+          isBot: m.isBot,
         };
       }),
     };
@@ -148,7 +170,8 @@ export class RoomService {
   public async createRoom(
     hostUser: { userId: string; displayName: string },
     preset: ChaosPreset = 'STANDARD',
-    maxPlayers = 8
+    maxPlayers = 8,
+    botDifficulty: BotDifficulty = 'CASUAL'
   ): Promise<RoomRecord> {
     const clampedMax = Math.max(4, Math.min(8, maxPlayers));
     const roomId = randomUUID();
@@ -158,6 +181,7 @@ export class RoomService {
       roomCode,
       hostUserId: hostUser.userId,
       preset,
+      botDifficulty,
       maxPlayers: clampedMax,
       status: 'LOBBY',
       members: new Map([
@@ -168,6 +192,7 @@ export class RoomService {
             displayName: hostUser.displayName,
             isReady: true,
             isConnected: true,
+            isBot: false,
             joinedAtMs: Date.now(),
           },
         ],
@@ -177,6 +202,7 @@ export class RoomService {
       engine: null,
       lastPersistedGtCount: 0,
       truthTimelineBroadcasted: false,
+      readyToVoteIds: new Set(),
       createdAtMs: Date.now(),
     };
 
@@ -225,11 +251,140 @@ export class RoomService {
       displayName: user.displayName,
       isReady: false,
       isConnected: true,
+      isBot: false,
       joinedAtMs: Date.now(),
     });
     room.memberOrder.push(user.userId);
     this.userActiveRoom.set(user.userId, room.roomCode);
     return room;
+  }
+
+  public addBot(roomCode: string, hostUserId: string): RoomRecord {
+    const room = this.getRoomByCode(roomCode);
+    if (!room) throw new RoomServiceError('ROOM_NOT_FOUND', 'Room not found', 404);
+    if (room.hostUserId !== hostUserId) {
+      throw new RoomServiceError('FORBIDDEN', 'Only host can add AI bots', 403);
+    }
+    if (room.status !== 'LOBBY') {
+      throw new RoomServiceError('INVALID_PHASE', 'Cannot modify bots after match start', 409);
+    }
+    if (room.memberOrder.length >= room.maxPlayers) {
+      throw new RoomServiceError('ROOM_FULL', 'Room has reached max players', 409);
+    }
+
+    const usedNames = new Set([...room.members.values()].map((m) => m.displayName));
+    const name =
+      BOT_CALLSIGNS.find((n) => !usedNames.has(n)) ??
+      `AI-Unit-${room.memberOrder.length + 1}`;
+    const botId = `bot_${randomUUID().slice(0, 8)}`;
+
+    room.members.set(botId, {
+      userId: botId,
+      displayName: name,
+      isReady: true,
+      isConnected: true,
+      isBot: true,
+      joinedAtMs: Date.now(),
+    });
+    room.memberOrder.push(botId);
+    return room;
+  }
+
+  public removeBot(roomCode: string, hostUserId: string): RoomRecord {
+    const room = this.getRoomByCode(roomCode);
+    if (!room) throw new RoomServiceError('ROOM_NOT_FOUND', 'Room not found', 404);
+    if (room.hostUserId !== hostUserId) {
+      throw new RoomServiceError('FORBIDDEN', 'Only host can remove AI bots', 403);
+    }
+    if (room.status !== 'LOBBY') {
+      throw new RoomServiceError('INVALID_PHASE', 'Cannot modify bots after match start', 409);
+    }
+
+    for (let i = room.memberOrder.length - 1; i >= 0; i--) {
+      const uid = room.memberOrder[i]!;
+      const member = room.members.get(uid);
+      if (member?.isBot) {
+        room.members.delete(uid);
+        room.memberOrder.splice(i, 1);
+        return room;
+      }
+    }
+    return room;
+  }
+
+  public fillBotsTo(roomCode: string, hostUserId: string, targetCount: number): RoomRecord {
+    const room = this.getRoomByCode(roomCode);
+    if (!room) throw new RoomServiceError('ROOM_NOT_FOUND', 'Room not found', 404);
+    if (room.hostUserId !== hostUserId) {
+      throw new RoomServiceError('FORBIDDEN', 'Only host can fill AI bots', 403);
+    }
+    const clamped = Math.max(4, Math.min(room.maxPlayers, targetCount));
+    while (room.memberOrder.length < clamped) {
+      this.addBot(roomCode, hostUserId);
+    }
+    return room;
+  }
+
+  public setBotDifficulty(
+    roomCode: string,
+    hostUserId: string,
+    difficulty: BotDifficulty
+  ): RoomRecord {
+    const room = this.getRoomByCode(roomCode);
+    if (!room) throw new RoomServiceError('ROOM_NOT_FOUND', 'Room not found', 404);
+    if (room.hostUserId !== hostUserId) {
+      throw new RoomServiceError('FORBIDDEN', 'Only host can change AI difficulty', 403);
+    }
+    room.botDifficulty = difficulty;
+    return room;
+  }
+
+  public markReadyToVote(
+    roomCode: string,
+    userId: string
+  ): { room: RoomRecord; fastForwarded: boolean; events: EngineDomainEvent[] } {
+    const room = this.getRoomByCode(roomCode);
+    if (!room || !room.engine || !room.matchId) {
+      throw new RoomServiceError('NO_ACTIVE_MATCH', 'No active match', 404);
+    }
+    if (room.engine.getPhase() !== 'DISCUSSION') {
+      throw new RoomServiceError(
+        'WRONG_PHASE',
+        'Ready to Vote is only available during DISCUSSION',
+        409
+      );
+    }
+
+    room.readyToVoteIds.add(userId);
+    const snap = room.engine.getSnapshotForPlayer(userId);
+    const activeHumanIds = room.memberOrder.filter((uid) => {
+      const m = room.members.get(uid)!;
+      if (m.isBot) return false;
+      const pub = snap.publicPlayers.find((p) => p.playerId === uid);
+      return Boolean(pub && !pub.isContained);
+    });
+
+    const allHumansReady =
+      activeHumanIds.length > 0 &&
+      activeHumanIds.every((uid) => room.readyToVoteIds.has(uid));
+
+    if (!allHumansReady) {
+      return { room, fastForwarded: false, events: [] };
+    }
+
+    const botEvents = this.liveBotManager.flushDiscussionActions(
+      room.matchId,
+      room.engine,
+      room.botDifficulty,
+      Date.now()
+    );
+    const phaseEvents = room.engine.fastForwardToVoting();
+    room.readyToVoteIds.clear();
+    return {
+      room,
+      fastForwarded: true,
+      events: [...botEvents, ...phaseEvents],
+    };
   }
 
   public setReady(roomCode: string, userId: string, isReady: boolean): RoomRecord {
@@ -336,6 +491,18 @@ export class RoomService {
     room.status = 'IN_MATCH';
     room.lastPersistedGtCount = 0;
     room.truthTimelineBroadcasted = false;
+    room.readyToVoteIds.clear();
+
+    const botIds = room.memberOrder.filter((uid) => room.members.get(uid)?.isBot);
+    if (botIds.length > 0) {
+      this.liveBotManager.initMatch(
+        matchId,
+        engine,
+        botIds,
+        room.botDifficulty,
+        options?.seed ?? Date.now()
+      );
+    }
 
     const raw = engine.__unsafeGetStateForTesting();
     await this.eventStore.upsertRoom({
@@ -385,15 +552,19 @@ export class RoomService {
       );
     }
 
+    if (room.matchId) {
+      this.liveBotManager.clearMatch(room.matchId);
+    }
     room.status = 'LOBBY';
     room.engine = null;
     room.matchId = null;
     room.lastPersistedGtCount = 0;
     room.truthTimelineBroadcasted = false;
+    room.readyToVoteIds.clear();
 
     for (const member of room.members.values()) {
-      // Keep connected friends ready for a 1-tap rematch start
-      member.isReady = member.isConnected;
+      // Keep connected friends and AI bots ready for instant 1-tap rematch
+      member.isReady = member.isBot || member.isConnected;
     }
 
     await this.eventStore.upsertRoom({

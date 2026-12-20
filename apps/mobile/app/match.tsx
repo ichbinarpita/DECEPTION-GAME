@@ -27,6 +27,7 @@ export default function MatchScreen() {
     myVoteTarget,
     medicShieldTarget,
     analystAudited,
+    readyToVoteSent,
     colorblindMode,
     clearError,
     clearAlert,
@@ -42,6 +43,7 @@ export default function MatchScreen() {
     sendChat,
     sendWhisper,
     castVote,
+    markReadyToVote,
     rematchRoom,
     blockUser,
     reportPlayer,
@@ -183,6 +185,7 @@ export default function MatchScreen() {
               chatMessages={chatMessages}
               whisperMessages={whisperMessages}
               analystAudited={analystAudited}
+              readyToVoteSent={readyToVoteSent}
               colorblindMode={colorblindMode}
               onShareClue={shareClue}
               onForgeClue={forgeClue}
@@ -190,6 +193,7 @@ export default function MatchScreen() {
               onAnalystAudit={analystAudit}
               onSendChat={sendChat}
               onSendWhisper={sendWhisper}
+              onReadyToVote={markReadyToVote}
               onBlockUser={blockUser}
               onReportPlayer={(reportedUserId, category, chatExcerpt) => {
                 void reportPlayer(reportedUserId, category, chatExcerpt);
