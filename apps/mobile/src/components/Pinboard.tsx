@@ -9,12 +9,14 @@ import {
   View,
 } from 'react-native';
 import {
+  EMOTE_KINDS,
   FACILITY_GRAPH,
   type ClientMatchSnapshot,
   type ClueCard,
   type ClueReaction,
+  type EmoteKind,
 } from '@deception/shared';
-import type { ChatItem } from '../store/matchStore';
+import type { ChatItem, TypingItem } from '../store/matchStore';
 import { COLORS, clueBadgeStyle } from '../theme';
 import { ReportModal } from './ReportModal';
 
@@ -22,6 +24,7 @@ interface PinboardProps {
   snapshot: ClientMatchSnapshot;
   chatMessages: ChatItem[];
   whisperMessages: ChatItem[];
+  typingPlayers?: TypingItem[];
   analystAudited: boolean;
   readyToVoteSent?: boolean;
   colorblindMode?: boolean;
@@ -31,6 +34,8 @@ interface PinboardProps {
   onAnalystAudit: (clueId: string) => void;
   onSendChat: (text: string) => void;
   onSendWhisper: (targetPlayerId: string, text: string) => void;
+  onSendEmote?: (emote: EmoteKind) => void;
+  onTyping?: (activity: string, isActive: boolean) => void;
   onReadyToVote: () => void;
   onBlockUser: (userId: string) => void;
   onReportPlayer: (
@@ -44,6 +49,7 @@ export function Pinboard({
   snapshot,
   chatMessages,
   whisperMessages,
+  typingPlayers = [],
   analystAudited,
   readyToVoteSent = false,
   colorblindMode = false,
@@ -53,6 +59,8 @@ export function Pinboard({
   onAnalystAudit,
   onSendChat,
   onSendWhisper,
+  onSendEmote,
+  onTyping,
   onReadyToVote,
   onBlockUser,
   onReportPlayer,
@@ -208,6 +216,45 @@ export function Pinboard({
 
       {/* BOTTOM HALF: Tabbed Drawer (Case File / Chat / Whisper) */}
       <View style={styles.drawerPane}>
+        {/* Quick 1-Tap Emote Pills & Live Typing/Activity Strip */}
+        {onSendEmote && (
+          <View style={{ flexDirection: 'row', gap: 5, flexWrap: 'wrap' }}>
+            {EMOTE_KINDS.map((em) => (
+              <Pressable
+                key={em}
+                disabled={snapshot.myState.isContained}
+                style={{
+                  borderWidth: 1,
+                  borderColor: 'rgba(167,139,250,0.45)',
+                  backgroundColor: COLORS.violetBg,
+                  borderRadius: 99,
+                  paddingHorizontal: 8,
+                  paddingVertical: 3,
+                }}
+                onPress={() => onSendEmote(em)}
+              >
+                <Text style={{ color: COLORS.violet, fontSize: 9.5, fontWeight: '800' }}>
+                  {em === 'SUS'
+                    ? '👀 SUS'
+                    : em === 'ALIBI'
+                    ? '🛡 ALIBI'
+                    : em === 'LIAR'
+                    ? '🚨 LIAR'
+                    : em === 'THINK'
+                    ? '🤔 THINK'
+                    : '✨ NICE'}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        )}
+
+        {typingPlayers.length > 0 && (
+          <Text style={{ color: COLORS.amber, fontSize: 10.5, fontStyle: 'italic' }}>
+            {typingPlayers.map((t) => `${t.displayName} ${t.activity}`).join(' · ')}
+          </Text>
+        )}
+
         <View style={styles.tabRow}>
           {(['CASE', 'CHAT', 'WHISPER'] as const).map((t) => (
             <Pressable
@@ -299,9 +346,13 @@ export function Pinboard({
                 placeholderTextColor={COLORS.textDim}
                 value={chatText}
                 editable={!snapshot.myState.isContained}
-                onChangeText={setChatText}
+                onChangeText={(txt) => {
+                  setChatText(txt);
+                  onTyping?.('is typing...', txt.trim().length > 0);
+                }}
                 onSubmitEditing={() => {
                   onSendChat(chatText);
+                  onTyping?.('is typing...', false);
                   setChatText('');
                 }}
               />
@@ -310,6 +361,7 @@ export function Pinboard({
                 disabled={snapshot.myState.isContained}
                 onPress={() => {
                   onSendChat(chatText);
+                  onTyping?.('is typing...', false);
                   setChatText('');
                 }}
               >

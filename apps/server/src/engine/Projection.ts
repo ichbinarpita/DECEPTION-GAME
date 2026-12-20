@@ -116,6 +116,8 @@ export function projectForPlayer(
       displayName: p.displayName,
       isConnected: p.isConnected,
       isContained: p.isContained,
+      avatarId: p.avatarId,
+      avatarColor: p.avatarColor,
     };
 
     const showRoom =
@@ -166,6 +168,16 @@ export function projectForPlayer(
     myState,
     publicPlayers,
     pinnedClues,
+    lastVoteResolution: state.lastVoteResolution
+      ? {
+          round: state.lastVoteResolution.round,
+          tallies: { ...state.lastVoteResolution.tallies },
+          topTargetId: state.lastVoteResolution.topTargetId,
+          containedPlayerId: state.lastVoteResolution.containedPlayerId,
+          outcome: state.lastVoteResolution.outcome,
+          alertMessage: state.lastVoteResolution.alertMessage,
+        }
+      : null,
   };
 }
 

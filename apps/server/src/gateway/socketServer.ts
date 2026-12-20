@@ -4,6 +4,8 @@ import express, { type Request, type Response } from 'express';
 import { Server as SocketIOServer, type Socket } from 'socket.io';
 import { z } from 'zod';
 import {
+  AvatarColorSchema,
+  AvatarIdSchema,
   BotDifficultySchema,
   ChaosPresetSchema,
   ClientEventSchemas,
@@ -34,6 +36,18 @@ const GuestLoginSchema = z.object({
 const CreateRoomSchema = z.object({
   preset: ChaosPresetSchema.optional().default('STANDARD'),
   maxPlayers: z.number().int().min(4).max(8).optional().default(8),
+  avatarId: AvatarIdSchema.optional(),
+  avatarColor: AvatarColorSchema.optional(),
+});
+
+const JoinRoomSchema = z.object({
+  avatarId: AvatarIdSchema.optional(),
+  avatarColor: AvatarColorSchema.optional(),
+});
+
+const AvatarUpdateSchema = z.object({
+  avatarId: AvatarIdSchema,
+  avatarColor: AvatarColorSchema,
 });
 
 const ReadySchema = z.object({
@@ -60,6 +74,8 @@ const SoloRoomSchema = z.object({
   targetSize: z.union([z.literal(4), z.literal(6)]).optional().default(4),
   preset: ChaosPresetSchema.optional().default('STANDARD'),
   botDifficulty: BotDifficultySchema.optional().default('CASUAL'),
+  avatarId: AvatarIdSchema.optional(),
+  avatarColor: AvatarColorSchema.optional(),
 });
 
 const ModerationReportSchema = z.object({
@@ -183,6 +199,46 @@ export async function createDeceptionServer(
           }
         }
       }
+      if (ev.type === 'TASK_COMPLETED' && ev.data) {
+        io.to(roomChannel).emit('match:ticker', {
+          id: `tk_${ev.seq}_${Math.random().toString(36).slice(2, 6)}`,
+          kind: 'MISSION',
+          text: `Facility Integrity: ${String(ev.data.facilityProgress ?? 0)}%`,
+          sentAtMs: ev.timestampMs,
+        });
+      }
+      if (ev.type === 'SABOTAGE_TRIGGERED' && ev.data) {
+        io.to(roomChannel).emit('match:ticker', {
+          id: `tk_${ev.seq}_${Math.random().toString(36).slice(2, 6)}`,
+          kind: 'SABOTAGE',
+          text: `ALERT: ${String(ev.data.kind ?? 'SABOTAGE').replace(/_/g, ' ')} triggered!`,
+          sentAtMs: ev.timestampMs,
+        });
+      }
+      if (ev.type === 'DIAGNOSTIC_PING' && ev.data) {
+        io.to(roomChannel).emit('match:ticker', {
+          id: `tk_${ev.seq}_${Math.random().toString(36).slice(2, 6)}`,
+          kind: 'PING',
+          text: `Containment Ping dropped on ${String(ev.data.targetRoom ?? 'facility')}`,
+          sentAtMs: ev.timestampMs,
+        });
+      }
+      if (ev.type === 'PUBLIC_ALERT' && ev.message) {
+        io.to(roomChannel).emit('match:ticker', {
+          id: `tk_${ev.seq}_${Math.random().toString(36).slice(2, 6)}`,
+          kind: 'ALERT',
+          text: ev.message,
+          sentAtMs: ev.timestampMs,
+        });
+      }
+      if (ev.type === 'PLAYER_CONTAINED' && ev.message) {
+        io.to(roomChannel).emit('match:ticker', {
+          id: `tk_${ev.seq}_${Math.random().toString(36).slice(2, 6)}`,
+          kind: 'VOTE',
+          text: ev.message,
+          sentAtMs: ev.timestampMs,
+        });
+      }
       if (ev.type === 'MATCH_ENDED' && !room.truthTimelineBroadcasted) {
         room.truthTimelineBroadcasted = true;
         // Emitted STRICTLY when phase === 'ENDED'
@@ -195,10 +251,33 @@ export async function createDeceptionServer(
     broadcastSnapshotsToRoom(room);
   };
 
+  const makeBotSideChannel = (room: RoomRecord) => ({
+    onEmote: (botId: string, emote: Parameters<ServerToClientEvents['chat:emote_received']>[0]['emote']) => {
+      const m = room.members.get(botId);
+      io.to(`room:${room.roomCode}`).emit('chat:emote_received', {
+        senderId: botId,
+        displayName: m?.displayName ?? botId,
+        emote,
+        color: m?.avatarColor,
+        sentAtMs: Date.now(),
+      });
+    },
+    onTyping: (botId: string, activity: string, isActive: boolean) => {
+      const m = room.members.get(botId);
+      io.to(`room:${room.roomCode}`).emit('chat:typing_update', {
+        playerId: botId,
+        displayName: m?.displayName ?? botId,
+        activity,
+        isActive,
+      });
+    },
+  });
+
   const roomService = new RoomService(
     eventStore,
     handleRoomEvents,
-    options.tickIntervalMs ?? 250
+    options.tickIntervalMs ?? 250,
+    makeBotSideChannel
   );
   roomService.startTicker();
 
@@ -267,7 +346,15 @@ export async function createDeceptionServer(
       return;
     }
     try {
-      const room = await roomService.createRoom(auth, parsed.data.preset, parsed.data.maxPlayers);
+      const room = await roomService.createRoom(
+        {
+          ...auth,
+          avatarId: parsed.data.avatarId,
+          avatarColor: parsed.data.avatarColor,
+        },
+        parsed.data.preset,
+        parsed.data.maxPlayers
+      );
       const reconnectToken = signReconnectToken(
         auth.userId,
         room.roomCode,
@@ -293,7 +380,11 @@ export async function createDeceptionServer(
     }
     try {
       const room = await roomService.createRoom(
-        auth,
+        {
+          ...auth,
+          avatarId: parsed.data.avatarId,
+          avatarColor: parsed.data.avatarColor,
+        },
         parsed.data.preset,
         parsed.data.targetSize,
         parsed.data.botDifficulty
@@ -350,8 +441,13 @@ export async function createDeceptionServer(
   app.post('/rooms/:code/join', (req, res) => {
     const auth = requireGuestAuth(req, res);
     if (!auth) return;
+    const parsed = JoinRoomSchema.safeParse(req.body ?? {});
     try {
-      const room = roomService.joinRoom(String(req.params.code), auth);
+      const room = roomService.joinRoom(String(req.params.code), {
+        ...auth,
+        avatarId: parsed.success ? parsed.data.avatarId : undefined,
+        avatarColor: parsed.success ? parsed.data.avatarColor : undefined,
+      });
       const reconnectToken = signReconnectToken(
         auth.userId,
         room.roomCode,
@@ -363,6 +459,28 @@ export async function createDeceptionServer(
         room: roomService.toPublicLobby(room),
         reconnectToken,
       });
+    } catch (err) {
+      sendRoomError(res, err);
+    }
+  });
+
+  app.post('/rooms/:code/avatar', (req, res) => {
+    const auth = requireGuestAuth(req, res);
+    if (!auth) return;
+    const parsed = AvatarUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
+      return;
+    }
+    try {
+      const room = roomService.setAvatar(
+        String(req.params.code),
+        auth.userId,
+        parsed.data.avatarId,
+        parsed.data.avatarColor
+      );
+      emitLobbyUpdate(room);
+      res.json({ room: roomService.toPublicLobby(room) });
     } catch (err) {
       sendRoomError(res, err);
     }
@@ -771,14 +889,24 @@ export async function createDeceptionServer(
     socket.on('clue:react', (raw) => {
       const p = guardPacket('clue:react', ClientEventSchemas['clue:react'], raw);
       if (!p) return;
-      runEngineAction(p.clientActionId, (room) =>
-        room.engine!.reactToClue(
+      runEngineAction(p.clientActionId, (room) => {
+        const res = room.engine!.reactToClue(
           session.userId,
           p.clueId,
           p.reaction,
           p.clientActionId
-        )
-      );
+        );
+        if (res.ok && !res.duplicate) {
+          const defenseEvents = roomService.triggerBotReactionToChallenge(
+            room,
+            p.clueId,
+            session.userId,
+            p.reaction
+          );
+          res.events.push(...defenseEvents);
+        }
+        return res;
+      });
     });
 
     socket.on('chat:message', (raw) => {
@@ -841,6 +969,45 @@ export async function createDeceptionServer(
           message: err instanceof Error ? err.message : 'Unable to mark ready to vote',
         });
       }
+    });
+
+    socket.on('chat:emote', (raw) => {
+      const p = guardPacket('chat:emote', ClientEventSchemas['chat:emote'], raw);
+      if (!p) return;
+      const room = session.roomCode
+        ? roomService.getRoomByCode(session.roomCode)
+        : roomService.getRoomForUser(session.userId);
+      if (!room) {
+        socket.emit('match:error', {
+          clientActionId: p.clientActionId,
+          code: 'NO_ACTIVE_ROOM',
+          message: 'Not in a room',
+        });
+        return;
+      }
+      const member = room.members.get(session.userId);
+      io.to(`room:${room.roomCode}`).emit('chat:emote_received', {
+        senderId: session.userId,
+        displayName: member?.displayName ?? session.displayName,
+        emote: p.emote,
+        color: member?.avatarColor,
+        sentAtMs: Date.now(),
+      });
+    });
+
+    socket.on('chat:typing', (raw) => {
+      const parsed = ClientEventSchemas['chat:typing'].safeParse(raw);
+      if (!parsed.success) return;
+      const room = session.roomCode
+        ? roomService.getRoomByCode(session.roomCode)
+        : roomService.getRoomForUser(session.userId);
+      if (!room) return;
+      socket.to(`room:${room.roomCode}`).emit('chat:typing_update', {
+        playerId: session.userId,
+        displayName: session.displayName,
+        activity: parsed.data.activity,
+        isActive: parsed.data.isActive,
+      });
     });
 
     socket.on('disconnect', () => {

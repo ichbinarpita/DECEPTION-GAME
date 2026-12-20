@@ -1,6 +1,17 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import type { BotDifficulty, ChaosPreset } from '@deception/shared';
-import { BOT_CALLSIGNS, LiveBotManager } from '../bots/LiveBotManager.js';
+import {
+  AVATAR_COLORS,
+  AVATAR_IDS,
+  type AvatarId,
+  type BotDifficulty,
+  type ChaosPreset,
+  type ClueReaction,
+} from '@deception/shared';
+import {
+  BOT_CALLSIGNS,
+  LiveBotManager,
+  type BotSideChannel,
+} from '../bots/LiveBotManager.js';
 import type { EventStore } from '../db/EventStore.js';
 import {
   MatchEngine,
@@ -17,6 +28,8 @@ export interface RoomMember {
   isReady: boolean;
   isConnected: boolean;
   isBot: boolean;
+  avatarId: AvatarId;
+  avatarColor: string;
   joinedAtMs: number;
 }
 
@@ -54,6 +67,8 @@ export interface PublicLobbyState {
     isConnected: boolean;
     isHost: boolean;
     isBot: boolean;
+    avatarId: AvatarId;
+    avatarColor: string;
   }>;
 }
 
@@ -76,7 +91,8 @@ export class RoomService {
   constructor(
     private readonly eventStore: EventStore,
     private readonly onRoomEvents?: (room: RoomRecord, events: EngineDomainEvent[]) => void,
-    private readonly tickIntervalMs = 250
+    private readonly tickIntervalMs = 250,
+    private readonly onBotSideChannel?: (room: RoomRecord) => BotSideChannel
   ) {}
 
   private generateRoomCode(): string {
@@ -103,7 +119,8 @@ export class RoomService {
             room.matchId,
             room.engine,
             room.botDifficulty,
-            now
+            now,
+            this.onBotSideChannel?.(room)
           );
           events.push(...botEvents);
         }
@@ -162,13 +179,15 @@ export class RoomService {
           isConnected: m.isConnected,
           isHost: m.userId === room.hostUserId,
           isBot: m.isBot,
+          avatarId: m.avatarId,
+          avatarColor: m.avatarColor,
         };
       }),
     };
   }
 
   public async createRoom(
-    hostUser: { userId: string; displayName: string },
+    hostUser: { userId: string; displayName: string; avatarId?: AvatarId; avatarColor?: string },
     preset: ChaosPreset = 'STANDARD',
     maxPlayers = 8,
     botDifficulty: BotDifficulty = 'CASUAL'
@@ -193,6 +212,8 @@ export class RoomService {
             isReady: true,
             isConnected: true,
             isBot: false,
+            avatarId: hostUser.avatarId ?? AVATAR_IDS[0],
+            avatarColor: hostUser.avatarColor ?? AVATAR_COLORS[0],
             joinedAtMs: Date.now(),
           },
         ],
@@ -221,7 +242,7 @@ export class RoomService {
 
   public joinRoom(
     roomCode: string,
-    user: { userId: string; displayName: string }
+    user: { userId: string; displayName: string; avatarId?: AvatarId; avatarColor?: string }
   ): RoomRecord {
     const room = this.getRoomByCode(roomCode);
     if (!room) {
@@ -246,12 +267,15 @@ export class RoomService {
       throw new RoomServiceError('ROOM_FULL', 'Room has reached max players', 409);
     }
 
+    const idx = room.memberOrder.length;
     room.members.set(user.userId, {
       userId: user.userId,
       displayName: user.displayName,
       isReady: false,
       isConnected: true,
       isBot: false,
+      avatarId: user.avatarId ?? AVATAR_IDS[idx % AVATAR_IDS.length]!,
+      avatarColor: user.avatarColor ?? AVATAR_COLORS[idx % AVATAR_COLORS.length]!,
       joinedAtMs: Date.now(),
     });
     room.memberOrder.push(user.userId);
@@ -278,12 +302,15 @@ export class RoomService {
       `AI-Unit-${room.memberOrder.length + 1}`;
     const botId = `bot_${randomUUID().slice(0, 8)}`;
 
+    const botIdx = room.memberOrder.length;
     room.members.set(botId, {
       userId: botId,
       displayName: name,
       isReady: true,
       isConnected: true,
       isBot: true,
+      avatarId: AVATAR_IDS[botIdx % AVATAR_IDS.length]!,
+      avatarColor: AVATAR_COLORS[botIdx % AVATAR_COLORS.length]!,
       joinedAtMs: Date.now(),
     });
     room.memberOrder.push(botId);
@@ -387,6 +414,38 @@ export class RoomService {
     };
   }
 
+  public setAvatar(
+    roomCode: string,
+    userId: string,
+    avatarId: AvatarId,
+    avatarColor: string
+  ): RoomRecord {
+    const room = this.getRoomByCode(roomCode);
+    if (!room) throw new RoomServiceError('ROOM_NOT_FOUND', 'Room not found', 404);
+    const member = room.members.get(userId);
+    if (!member) throw new RoomServiceError('NOT_IN_ROOM', 'Player not in room', 403);
+    member.avatarId = avatarId;
+    member.avatarColor = avatarColor;
+    return room;
+  }
+
+  public triggerBotReactionToChallenge(
+    room: RoomRecord,
+    clueId: string,
+    challengerId: string,
+    reaction: ClueReaction
+  ): EngineDomainEvent[] {
+    if (!room.engine || !room.matchId) return [];
+    return this.liveBotManager.reactToClueChallenge(
+      room.matchId,
+      room.engine,
+      clueId,
+      challengerId,
+      reaction,
+      this.onBotSideChannel?.(room)
+    );
+  }
+
   public setReady(roomCode: string, userId: string, isReady: boolean): RoomRecord {
     const room = this.getRoomByCode(roomCode);
     if (!room) throw new RoomServiceError('ROOM_NOT_FOUND', 'Room not found', 404);
@@ -464,7 +523,12 @@ export class RoomService {
     const matchId = randomUUID();
     const players = room.memberOrder.map((uid) => {
       const m = room.members.get(uid)!;
-      return { playerId: m.userId, displayName: m.displayName };
+      return {
+        playerId: m.userId,
+        displayName: m.displayName,
+        avatarId: m.avatarId,
+        avatarColor: m.avatarColor,
+      };
     });
 
     const engine = new MatchEngine({

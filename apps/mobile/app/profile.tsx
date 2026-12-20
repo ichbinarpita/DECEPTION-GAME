@@ -12,8 +12,10 @@ export default function ProfileScreen() {
     profileSummary,
     dailyStreak,
     colorblindMode,
+    soundMuted,
     blockedUserIds,
     toggleColorblindMode,
+    toggleSoundMuted,
     fetchProfile,
   } = useMatchStore();
 
@@ -73,6 +75,20 @@ export default function ProfileScreen() {
               value={colorblindMode}
               onValueChange={toggleColorblindMode}
               trackColor={{ false: '#334155', true: COLORS.cyan }}
+              thumbColor="#F1F5F9"
+            />
+          </View>
+          <View style={styles.settingRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.settingName}>Sound & Haptics</Text>
+              <Text style={styles.settingSub}>
+                Web Audio synth SFX and tactile device haptics.
+              </Text>
+            </View>
+            <Switch
+              value={!soundMuted}
+              onValueChange={toggleSoundMuted}
+              trackColor={{ false: '#334155', true: COLORS.emerald }}
               thumbColor="#F1F5F9"
             />
           </View>

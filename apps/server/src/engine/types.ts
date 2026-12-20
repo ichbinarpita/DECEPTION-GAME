@@ -1,4 +1,5 @@
 import type {
+  AvatarId,
   ChaosPreset,
   ClueReaction,
   GroundTruthEvent,
@@ -13,11 +14,15 @@ import type {
 export interface PlayerLobbyInput {
   playerId: string;
   displayName: string;
+  avatarId?: AvatarId;
+  avatarColor?: string;
 }
 
 export interface ServerPlayerState {
   playerId: string;
   displayName: string;
+  avatarId: AvatarId;
+  avatarColor: string;
   role: RoleId;
   team: Team;
   isConnected: boolean;

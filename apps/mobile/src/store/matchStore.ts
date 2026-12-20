@@ -3,12 +3,14 @@ import Constants from 'expo-constants';
 import { create } from 'zustand';
 import { io, type Socket } from 'socket.io-client';
 import type {
+  AvatarId,
   BotDifficulty,
   ChaosPreset,
   ClientMatchSnapshot,
   ClientToServerEvents,
   ClueCard,
   ClueReaction,
+  EmoteKind,
   PublicLobbySnapshot,
   RoleId,
   RoomId,
@@ -17,7 +19,22 @@ import type {
   Team,
   TruthTimelinePayload,
 } from '@deception/shared';
+import { playFeedback } from '../utils/feedback';
 import { generateActionId } from '../utils/id';
+import type { FloatingEmoteItem } from '../components/FloatingEmotes';
+
+export interface TickerItem {
+  id: string;
+  kind: 'MISSION' | 'SABOTAGE' | 'ALERT' | 'PING' | 'VOTE';
+  text: string;
+  sentAtMs: number;
+}
+
+export interface TypingItem {
+  playerId: string;
+  displayName: string;
+  activity: string;
+}
 
 type TypedSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
 
@@ -119,12 +136,22 @@ interface MatchStoreState {
   dailyStreak: number;
   profileSummary: ProfileSummary | null;
   readyToVoteSent: boolean;
+  selectedAvatarId: AvatarId;
+  selectedAvatarColor: string;
+  soundMuted: boolean;
+  latestTicker: TickerItem | null;
+  floatingEmotes: FloatingEmoteItem[];
+  typingPlayers: TypingItem[];
 
   setServerUrl: (url: string) => void;
   clearError: () => void;
   clearAlert: () => void;
   toggleColorblindMode: () => void;
+  toggleSoundMuted: () => void;
+  setAvatarSelection: (avatarId: AvatarId, avatarColor: string) => Promise<void>;
   blockUser: (userId: string) => void;
+  sendEmote: (emote: EmoteKind) => void;
+  sendTyping: (activity: string, isActive: boolean) => void;
 
   loginGuest: (displayName: string) => Promise<boolean>;
   createRoom: (preset?: ChaosPreset) => Promise<boolean>;
@@ -243,12 +270,36 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
     dailyStreak: 0,
     profileSummary: null,
     readyToVoteSent: false,
+    selectedAvatarId: 'VISOR',
+    selectedAvatarColor: '#22D3EE',
+    soundMuted: false,
+    latestTicker: null,
+    floatingEmotes: [],
+    typingPlayers: [],
 
     setServerUrl: (url) => set({ serverUrl: url }),
     clearError: () => set({ errorBanner: null }),
     clearAlert: () => set({ alertBanner: null }),
     toggleColorblindMode: () =>
       set((state) => ({ colorblindMode: !state.colorblindMode })),
+    toggleSoundMuted: () => set((state) => ({ soundMuted: !state.soundMuted })),
+    setAvatarSelection: async (avatarId, avatarColor) => {
+      set({ selectedAvatarId: avatarId, selectedAvatarColor: avatarColor });
+      const { token, serverUrl, lobby } = get();
+      if (token && lobby) {
+        try {
+          const res = await apiJson<{ room: PublicLobbySnapshot }>(
+            `${normalizeServerUrl(serverUrl)}/rooms/${lobby.roomCode}/avatar`,
+            'POST',
+            { avatarId, avatarColor },
+            token
+          );
+          set({ lobby: res.room });
+        } catch {
+          // Local selection still applies for next room create/join
+        }
+      }
+    },
     blockUser: (userId) =>
       set((state) => ({
         blockedUserIds: state.blockedUserIds.includes(userId)
@@ -295,7 +346,11 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
         }>(
           `${normalizeServerUrl(serverUrl)}/rooms`,
           'POST',
-          { preset },
+          {
+            preset,
+            avatarId: get().selectedAvatarId,
+            avatarColor: get().selectedAvatarColor,
+          },
           token
         );
         set({
@@ -334,7 +389,13 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
         }>(
           `${normalizeServerUrl(serverUrl)}/rooms/solo`,
           'POST',
-          { targetSize, botDifficulty, preset },
+          {
+            targetSize,
+            botDifficulty,
+            preset,
+            avatarId: get().selectedAvatarId,
+            avatarColor: get().selectedAvatarColor,
+          },
           token
         );
         set({
@@ -394,7 +455,10 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
         }>(
           `${normalizeServerUrl(serverUrl)}/rooms/${code}/join`,
           'POST',
-          {},
+          {
+            avatarId: get().selectedAvatarId,
+            avatarColor: get().selectedAvatarColor,
+          },
           token
         );
         set({
@@ -636,11 +700,64 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
       socket.on('match:phase_change', (payload) => {
         if (payload.phase === 'VOTING') {
           set({ myVoteTarget: null });
+          playFeedback('voteCountdownTick', get().soundMuted);
           showAlert('Voting phase open — cast your secret vote.');
         } else if (payload.phase === 'EVIDENCE') {
+          playFeedback('cluePin', get().soundMuted);
           showAlert('Evidence Sync — inspect your pocket Case File.');
         } else if (payload.phase === 'DISCUSSION') {
+          playFeedback('cluePin', get().soundMuted);
           showAlert('Discussion open — pin clues & cross-reference.');
+        } else if (payload.phase === 'ENDED') {
+          playFeedback('matchReveal', get().soundMuted);
+        }
+      });
+
+      socket.on('match:ticker', (item) => {
+        set({ latestTicker: item });
+        if (item.kind === 'SABOTAGE') {
+          playFeedback('sabotageAlarm', get().soundMuted);
+        } else if (item.kind === 'MISSION') {
+          playFeedback('missionSuccess', get().soundMuted);
+        }
+      });
+
+      socket.on('chat:emote_received', (ev) => {
+        if (get().blockedUserIds.includes(ev.senderId)) return;
+        const item: FloatingEmoteItem = {
+          id: `em_${ev.senderId}_${ev.sentAtMs}_${Math.random().toString(36).slice(2, 5)}`,
+          displayName: ev.displayName,
+          emote: ev.emote,
+          color: ev.color,
+        };
+        set((state) => ({
+          floatingEmotes: [...state.floatingEmotes.slice(-5), item],
+        }));
+        playFeedback('chatPing', get().soundMuted);
+        setTimeout(() => {
+          set((state) => ({
+            floatingEmotes: state.floatingEmotes.filter((e) => e.id !== item.id),
+          }));
+        }, 2400);
+      });
+
+      socket.on('chat:typing_update', (ev) => {
+        set((state) => {
+          const filtered = state.typingPlayers.filter((t) => t.playerId !== ev.playerId);
+          if (!ev.isActive) return { typingPlayers: filtered };
+          return {
+            typingPlayers: [
+              ...filtered.slice(-2),
+              { playerId: ev.playerId, displayName: ev.displayName, activity: ev.activity },
+            ],
+          };
+        });
+        if (ev.isActive) {
+          setTimeout(() => {
+            set((state) => ({
+              typingPlayers: state.typingPlayers.filter((t) => t.playerId !== ev.playerId),
+            }));
+          }, 3500);
         }
       });
 
@@ -710,6 +827,7 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
     },
 
     moveToRoom: (targetRoom) => {
+      playFeedback('tapMove', get().soundMuted);
       activeSocket?.emit('action:move', {
         clientActionId: generateActionId(),
         targetRoom,
@@ -717,6 +835,7 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
     },
 
     submitTask: (missionId, solutionHash, elapsedMs) => {
+      playFeedback('missionSuccess', get().soundMuted);
       activeSocket?.emit('action:task_submit', {
         clientActionId: generateActionId(),
         missionId,
@@ -762,6 +881,7 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
     },
 
     shareClue: (clueId, redactField) => {
+      playFeedback('cluePin', get().soundMuted);
       activeSocket?.emit('clue:share', {
         clientActionId: generateActionId(),
         clueId,
@@ -823,6 +943,7 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
     },
 
     castVote: (targetPlayerId) => {
+      playFeedback('voteLock', get().soundMuted);
       activeSocket?.emit('vote:cast', {
         clientActionId: generateActionId(),
         targetPlayerId,
@@ -836,6 +957,17 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
       });
       set({ readyToVoteSent: true });
       showAlert('Marked Ready to Vote — waiting on other human players.');
+    },
+
+    sendEmote: (emote) => {
+      activeSocket?.emit('chat:emote', {
+        clientActionId: generateActionId(),
+        emote,
+      });
+    },
+
+    sendTyping: (activity, isActive) => {
+      activeSocket?.emit('chat:typing', { activity, isActive });
     },
   };
 });

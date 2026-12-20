@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Animated, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { RoomId } from '@deception/shared';
 import { COLORS } from '../theme';
 
@@ -60,6 +60,21 @@ export function MissionModal({
   // Multi-Step Resource Transfer
   const [transferStep, setTransferStep] = useState(0);
 
+  // Visual juice: red shake on wrong tap, green circuit flash on completion
+  const shakeX = useRef(new Animated.Value(0)).current;
+  const [flashState, setFlashState] = useState<'NONE' | 'ERROR' | 'SUCCESS'>('NONE');
+
+  const triggerErrorShake = () => {
+    setFlashState('ERROR');
+    Animated.sequence([
+      Animated.timing(shakeX, { toValue: 10, duration: 45, useNativeDriver: true }),
+      Animated.timing(shakeX, { toValue: -10, duration: 45, useNativeDriver: true }),
+      Animated.timing(shakeX, { toValue: 6, duration: 40, useNativeDriver: true }),
+      Animated.timing(shakeX, { toValue: 0, duration: 40, useNativeDriver: true }),
+    ]).start();
+    setTimeout(() => setFlashState('NONE'), 280);
+  };
+
   useEffect(() => {
     if (!visible) return;
     setOpenedAtMs(Date.now());
@@ -81,11 +96,15 @@ export function MissionModal({
 
   const finishMission = (token: string) => {
     if (!missionId) return;
+    setFlashState('SUCCESS');
     // Enforce >= 1600ms realistic human time so anti-cheat accepts valid manual clears
     const rawElapsed = Date.now() - openedAtMs;
     const elapsedMs = Math.max(1650, rawElapsed);
-    onSubmit(missionId, makeHash(`${missionId}_${token}`, elapsedMs), elapsedMs);
-    onClose();
+    setTimeout(() => {
+      onSubmit(missionId, makeHash(`${missionId}_${token}`, elapsedMs), elapsedMs);
+      setFlashState('NONE');
+      onClose();
+    }, 260);
   };
 
   if (!missionId) return null;
@@ -93,7 +112,14 @@ export function MissionModal({
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <View style={styles.backdrop}>
-        <View style={styles.sheet}>
+        <Animated.View
+          style={[
+            styles.sheet,
+            flashState === 'ERROR' && { borderColor: COLORS.crimson, backgroundColor: '#1B0E17' },
+            flashState === 'SUCCESS' && { borderColor: COLORS.emerald, backgroundColor: '#0A1E1A' },
+            { transform: [{ translateX: shakeX }] },
+          ]}
+        >
           <View style={styles.header}>
             <Text style={styles.title}>
               {kind === 'BREAKER'
@@ -141,6 +167,7 @@ export function MissionModal({
                             setNextBreaker(num + 1);
                           }
                         } else {
+                          triggerErrorShake();
                           setNextBreaker(1);
                         }
                       }}
@@ -175,6 +202,7 @@ export function MissionModal({
                       const next = [...cipherInput, node];
                       const idx = next.length - 1;
                       if (cipherTarget[idx] !== node) {
+                        triggerErrorShake();
                         setCipherInput([]);
                         return;
                       }
@@ -236,7 +264,7 @@ export function MissionModal({
               })}
             </View>
           )}
-        </View>
+        </Animated.View>
       </View>
     </Modal>
   );

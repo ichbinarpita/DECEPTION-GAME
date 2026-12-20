@@ -11,6 +11,8 @@ import {
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { BotDifficulty } from '@deception/shared';
+import { AVATAR_COLORS, AVATAR_IDS } from '@deception/shared';
+import { AgentAvatar } from '../src/components/AgentAvatar';
 import { DailyCaseModal } from '../src/components/DailyCaseModal';
 import { HowToPlayModal } from '../src/components/HowToPlayModal';
 import { useMatchStore } from '../src/store/matchStore';
@@ -26,6 +28,9 @@ export default function HomeScreen() {
     errorBanner,
     dailyStreak,
     colorblindMode,
+    selectedAvatarId,
+    selectedAvatarColor,
+    setAvatarSelection,
     clearError,
     loginGuest,
     createRoom,
@@ -130,6 +135,43 @@ export default function HomeScreen() {
             maxLength={24}
             onChangeText={setDisplayName}
           />
+
+          <Text style={styles.label}>Tactical Avatar & Color</Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+            {AVATAR_IDS.map((aid) => {
+              const selected = selectedAvatarId === aid;
+              return (
+                <Pressable
+                  key={aid}
+                  style={{
+                    borderRadius: 99,
+                    borderWidth: selected ? 2 : 1,
+                    borderColor: selected ? selectedAvatarColor : 'transparent',
+                    padding: 2,
+                  }}
+                  onPress={() => void setAvatarSelection(aid, selectedAvatarColor)}
+                >
+                  <AgentAvatar avatarId={aid} color={selectedAvatarColor} size={32} />
+                </Pressable>
+              );
+            })}
+          </View>
+          <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+            {AVATAR_COLORS.map((hex) => (
+              <Pressable
+                key={hex}
+                style={{
+                  width: 22,
+                  height: 22,
+                  borderRadius: 11,
+                  backgroundColor: hex,
+                  borderWidth: selectedAvatarColor === hex ? 2.5 : 0,
+                  borderColor: '#FFFFFF',
+                }}
+                onPress={() => void setAvatarSelection(selectedAvatarId, hex)}
+              />
+            ))}
+          </View>
 
           <Pressable
             style={styles.serverToggle}

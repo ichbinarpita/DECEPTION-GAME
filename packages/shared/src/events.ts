@@ -1,8 +1,10 @@
 import type {
+  AvatarId,
   ChaosPreset,
   ClueCard,
   ClueReaction,
   ClientMatchSnapshot,
+  EmoteKind,
   Phase,
   RoomId,
   SabotageKind,
@@ -27,6 +29,8 @@ export interface PublicLobbySnapshot {
     isConnected: boolean;
     isHost: boolean;
     isBot: boolean;
+    avatarId: AvatarId;
+    avatarColor: string;
   }>;
 }
 
@@ -71,12 +75,20 @@ export interface ClientToServerEvents {
   }) => void;
   'vote:cast': (p: { clientActionId: string; targetPlayerId: string | 'SKIP' }) => void;
   'discussion:ready_to_vote': (p: { clientActionId: string }) => void;
+  'chat:emote': (p: { clientActionId: string; emote: EmoteKind }) => void;
+  'chat:typing': (p: { activity: string; isActive: boolean }) => void;
 }
 
 export interface ServerToClientEvents {
   'lobby:updated': (lobby: PublicLobbySnapshot) => void;
   'match:snapshot': (snapshot: ClientMatchSnapshot) => void;
   'match:phase_change': (p: { phase: Phase; round: number; endsAtMs: number }) => void;
+  'match:ticker': (p: {
+    id: string;
+    kind: 'MISSION' | 'SABOTAGE' | 'ALERT' | 'PING' | 'VOTE';
+    text: string;
+    sentAtMs: number;
+  }) => void;
   'clue:received': (clue: ClueCard) => void;
   'pinboard:updated': (pinnedClue: ClueCard) => void;
   'chat:broadcast': (p: { senderId: string; text: string; sentAtMs: number }) => void;
@@ -84,6 +96,19 @@ export interface ServerToClientEvents {
     fromPlayerId: string;
     text: string;
     sentAtMs: number;
+  }) => void;
+  'chat:emote_received': (p: {
+    senderId: string;
+    displayName: string;
+    emote: EmoteKind;
+    color?: string;
+    sentAtMs: number;
+  }) => void;
+  'chat:typing_update': (p: {
+    playerId: string;
+    displayName: string;
+    activity: string;
+    isActive: boolean;
   }) => void;
   'match:error': (p: { clientActionId?: string; code: string; message: string }) => void;
   'match:truth_timeline': (p: TruthTimelinePayload) => void;

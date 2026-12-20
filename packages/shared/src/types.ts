@@ -35,6 +35,33 @@ export type SabotageKind = 'SENSOR_BLACKOUT' | 'TIMESTAMP_DRIFT' | 'BULKHEAD_LOC
 
 export type ClueReaction = 'VOUCH' | 'DOUBT' | 'CONTRADICTS';
 
+export const AVATAR_IDS = [
+  'VISOR',
+  'RADAR',
+  'PRISM',
+  'SHIELD',
+  'CIRCUIT',
+  'GHOST',
+  'NOVA',
+  'VEX',
+] as const;
+export type AvatarId = (typeof AVATAR_IDS)[number];
+
+export const AVATAR_COLORS = [
+  '#22D3EE', // Cyan
+  '#F43F5E', // Crimson
+  '#F59E0B', // Amber
+  '#10B981', // Emerald
+  '#A78BFA', // Violet
+  '#38BDF8', // Sky
+  '#FB7185', // Rose
+  '#FACC15', // Gold
+] as const;
+export type AvatarColor = (typeof AVATAR_COLORS)[number];
+
+export const EMOTE_KINDS = ['SUS', 'ALIBI', 'LIAR', 'THINK', 'NICE'] as const;
+export type EmoteKind = (typeof EMOTE_KINDS)[number];
+
 export type GroundTruthEventType =
   | 'TRANSIT'
   | 'TASK_COMPLETE'
@@ -117,9 +144,19 @@ export interface ClientMatchSnapshot {
     displayName: string;
     isConnected: boolean;
     isContained: boolean;
+    avatarId?: AvatarId;
+    avatarColor?: string;
     visibleRoom?: RoomId; // Only populated if same room, Glass House, or Lockdown
   }>;
   pinnedClues: ClueCard[];
+  lastVoteResolution?: {
+    round: number;
+    tallies: Record<string, number>;
+    topTargetId: string | 'SKIP' | null;
+    containedPlayerId: string | null;
+    outcome: 'CONTAINED' | 'TIE_SKIP' | 'SKIP_PLURALITY' | 'MEDIC_SHIELD_OVERRIDE';
+    alertMessage?: string;
+  } | null;
 }
 
 export interface TruthTimelinePayload {

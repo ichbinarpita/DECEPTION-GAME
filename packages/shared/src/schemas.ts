@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { FACILITY_GRAPH } from './facilityGraph.js';
+import { AVATAR_IDS, EMOTE_KINDS } from './types.js';
 
 export const RoomIdSchema = z.enum(FACILITY_GRAPH.nodes);
 
@@ -132,6 +133,19 @@ export const DiscussionReadyToVoteSchema = z.object({
 });
 
 export const BotDifficultySchema = z.enum(['CASUAL', 'SHARP']);
+export const AvatarIdSchema = z.enum(AVATAR_IDS);
+export const AvatarColorSchema = z.string().regex(/^#[0-9A-Fa-f]{6}$/);
+export const EmoteKindSchema = z.enum(EMOTE_KINDS);
+
+export const ChatEmoteSchema = z.object({
+  clientActionId: ClientActionIdSchema,
+  emote: EmoteKindSchema,
+});
+
+export const ChatTypingSchema = z.object({
+  activity: z.string().trim().min(1).max(48),
+  isActive: z.boolean(),
+});
 
 export const ClientEventSchemas = {
   'room:reconnect': RoomReconnectSchema,
@@ -148,4 +162,6 @@ export const ClientEventSchemas = {
   'chat:whisper': ChatWhisperSchema,
   'vote:cast': VoteCastSchema,
   'discussion:ready_to_vote': DiscussionReadyToVoteSchema,
+  'chat:emote': ChatEmoteSchema,
+  'chat:typing': ChatTypingSchema,
 } as const;

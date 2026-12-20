@@ -5,7 +5,9 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import type { RoomId } from '@deception/shared';
 import { EndMatchScreen } from '../src/components/EndMatchScreen';
 import { FacilityMap } from '../src/components/FacilityMap';
+import { FloatingEmotes } from '../src/components/FloatingEmotes';
 import { MissionModal } from '../src/components/MissionModal';
+import { PhaseBanner } from '../src/components/PhaseBanner';
 import { Pinboard } from '../src/components/Pinboard';
 import { RoleBriefingModal } from '../src/components/RoleBriefingModal';
 import { VotingOverlay } from '../src/components/VotingOverlay';
@@ -29,8 +31,13 @@ export default function MatchScreen() {
     analystAudited,
     readyToVoteSent,
     colorblindMode,
+    soundMuted,
+    latestTicker,
+    floatingEmotes,
+    typingPlayers,
     clearError,
     clearAlert,
+    toggleSoundMuted,
     moveToRoom,
     submitTask,
     triggerSabotage,
@@ -42,6 +49,8 @@ export default function MatchScreen() {
     reactToClue,
     sendChat,
     sendWhisper,
+    sendEmote,
+    sendTyping,
     castVote,
     markReadyToVote,
     rematchRoom,
@@ -82,10 +91,21 @@ export default function MatchScreen() {
   }
 
   const roleInfo = ROLE_INFO[snapshot.myState.role];
+  const sabotageActive = snapshot.activeSabotages.some((s) => s.endsAtMs > nowMs);
+  const dangerPulse = sabotageActive ? (Math.sin(nowMs / 180) + 1) / 2 : 0;
 
   return (
     <SafeAreaView style={styles.safe}>
-      <View style={styles.wrapper}>
+      <View
+        style={[
+          styles.wrapper,
+          sabotageActive && {
+            borderWidth: 2,
+            borderColor: `rgba(244,63,94,${(0.28 + dangerPulse * 0.65).toFixed(2)})`,
+            borderRadius: 12,
+          },
+        ]}
+      >
         {/* Sticky Tactical HUD */}
         <View style={styles.hud}>
           <View style={styles.hudTop}>
@@ -103,9 +123,14 @@ export default function MatchScreen() {
             <Text style={[styles.roleChip, { color: roleInfo.accent }]}>
               {roleInfo.label}
             </Text>
-            <Text style={styles.clock}>
-              {formatCountdown(snapshot.phaseEndsAtMs, nowMs)}
-            </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Pressable onPress={toggleSoundMuted}>
+                <Text style={{ fontSize: 13 }}>{soundMuted ? '🔇' : '🔊'}</Text>
+              </Pressable>
+              <Text style={styles.clock}>
+                {formatCountdown(snapshot.phaseEndsAtMs, nowMs)}
+              </Text>
+            </View>
           </View>
 
           <View style={styles.progressRow}>
@@ -122,6 +147,38 @@ export default function MatchScreen() {
             </View>
           </View>
         </View>
+
+        {/* Compact Live Facility Ticker */}
+        {latestTicker && (
+          <View
+            style={{
+              backgroundColor:
+                latestTicker.kind === 'SABOTAGE' ? COLORS.crimsonBg : 'rgba(11,18,32,0.88)',
+              borderWidth: 1,
+              borderColor:
+                latestTicker.kind === 'SABOTAGE' ? COLORS.crimson : 'rgba(148,163,184,0.2)',
+              borderRadius: 8,
+              paddingVertical: 4,
+              paddingHorizontal: 10,
+            }}
+          >
+            <Text
+              numberOfLines={1}
+              style={{
+                color:
+                  latestTicker.kind === 'SABOTAGE'
+                    ? COLORS.crimson
+                    : latestTicker.kind === 'MISSION'
+                    ? COLORS.emerald
+                    : COLORS.amber,
+                fontSize: 10.5,
+                fontWeight: '800',
+              }}
+            >
+              ▸ LIVE: {latestTicker.text}
+            </Text>
+          </View>
+        )}
 
         {errorBanner && (
           <Pressable style={styles.errorBanner} onPress={clearError}>
@@ -184,6 +241,7 @@ export default function MatchScreen() {
               snapshot={snapshot}
               chatMessages={chatMessages}
               whisperMessages={whisperMessages}
+              typingPlayers={typingPlayers}
               analystAudited={analystAudited}
               readyToVoteSent={readyToVoteSent}
               colorblindMode={colorblindMode}
@@ -193,6 +251,8 @@ export default function MatchScreen() {
               onAnalystAudit={analystAudit}
               onSendChat={sendChat}
               onSendWhisper={sendWhisper}
+              onSendEmote={sendEmote}
+              onTyping={sendTyping}
               onReadyToVote={markReadyToVote}
               onBlockUser={blockUser}
               onReportPlayer={(reportedUserId, category, chatExcerpt) => {
@@ -226,6 +286,9 @@ export default function MatchScreen() {
             />
           )}
         </View>
+
+        <PhaseBanner phase={snapshot.phase} round={snapshot.round} />
+        <FloatingEmotes items={floatingEmotes} />
 
         <MissionModal
           visible={activeMission !== null}

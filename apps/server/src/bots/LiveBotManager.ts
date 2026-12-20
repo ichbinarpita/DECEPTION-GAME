@@ -7,6 +7,8 @@ import {
   type BotDifficulty,
   type ClientMatchSnapshot,
   type ClueCard,
+  type ClueReaction,
+  type EmoteKind,
   type RoomId,
 } from '@deception/shared';
 import type { EngineDomainEvent, MatchEngine } from '../engine/index.js';
@@ -50,6 +52,14 @@ interface BotRuntimeState {
   votingRound: number;
   voteAtMs: number;
   votedInRound: number;
+
+  // Reactive defense cooldown (avoid spam when multiple players doubt same card)
+  defendedClueKeys: Set<string>;
+}
+
+export interface BotSideChannel {
+  onEmote?: (botId: string, emote: EmoteKind) => void;
+  onTyping?: (botId: string, activity: string, isActive: boolean) => void;
 }
 
 function nextActionId(bot: BotRuntimeState, prefix: string): string {
@@ -164,6 +174,7 @@ export class LiveBotManager {
         votingRound: -1,
         voteAtMs: 0,
         votedInRound: -1,
+        defendedClueKeys: new Set(),
       });
     }
     this.botsByMatch.set(matchId, botMap);
@@ -174,6 +185,67 @@ export class LiveBotManager {
   }
 
   /**
+   * Reactive AI banter: whenever someone taps DOUBT or CONTRADICTS on a bot's
+   * pinned clue, that bot fires an in-character defense/deflection + emote!
+   * Strictly reads only from the bot's own zero-leak ClientMatchSnapshot.
+   */
+  public reactToClueChallenge(
+    matchId: string,
+    engine: MatchEngine,
+    clueId: string,
+    challengerId: string,
+    reaction: ClueReaction,
+    side?: BotSideChannel
+  ): EngineDomainEvent[] {
+    if (reaction !== 'DOUBT' && reaction !== 'CONTRADICTS') return [];
+    const botMap = this.botsByMatch.get(matchId);
+    if (!botMap || engine.getPhase() !== 'DISCUSSION') return [];
+
+    const events: EngineDomainEvent[] = [];
+    for (const bot of botMap.values()) {
+      if (bot.botId === challengerId) continue;
+      const snap = engine.getSnapshotForPlayer(bot.botId);
+      if (snap.myState.isContained) continue;
+
+      const card = snap.pinnedClues.find((c) => c.clueId === clueId);
+      if (!card || card.provenance.sharedBy !== bot.botId) continue;
+
+      const key = `${clueId}:${reaction}`;
+      if (bot.defendedClueKeys.has(key)) continue;
+      bot.defendedClueKeys.add(key);
+
+      const challengerName = this.playerName(snap, challengerId);
+      let reply: string;
+      let emote: EmoteKind;
+
+      if (snap.myState.team === 'SABOTEUR') {
+        emote = 'LIAR';
+        reply = bot.lastDoorCrossed
+          ? `${challengerName}, my terminal glitched — I was near ${bot.lastDoorCrossed.room}! Check someone else's log.`
+          : `Nice try, ${challengerName}. You're twisting incomplete logs to frame me!`;
+      } else {
+        emote = 'ALIBI';
+        reply = bot.lastRoomMateName
+          ? `${challengerName}, I shared it verbatim! Ask ${bot.lastRoomMateName.name} — we were in ${bot.lastRoomMateName.room}.`
+          : bot.lastDoorCrossed
+          ? `${challengerName}, that card came straight off my pocket file after crossing ${bot.lastDoorCrossed.doorId}.`
+          : `Easy ${challengerName}, I didn't alter anything — cross-check the timestamp!`;
+      }
+
+      side?.onTyping?.(bot.botId, 'is responding...', true);
+      const chatRes = engine.sendChatMessage(
+        bot.botId,
+        reply,
+        nextActionId(bot, 'defend')
+      );
+      events.push(...chatRes.events);
+      side?.onEmote?.(bot.botId, emote);
+      side?.onTyping?.(bot.botId, 'is responding...', false);
+    }
+    return events;
+  }
+
+  /**
    * Advances all AI bots for one tick. Returns any emitted EngineDomainEvents
    * so Socket.IO broadcasts live bot moves, pins, reactions, chat, and votes!
    */
@@ -181,7 +253,8 @@ export class LiveBotManager {
     matchId: string,
     engine: MatchEngine,
     difficulty: BotDifficulty,
-    nowMs: number
+    nowMs: number,
+    side?: BotSideChannel
   ): EngineDomainEvent[] {
     const botMap = this.botsByMatch.get(matchId);
     if (!botMap || botMap.size === 0) return [];
@@ -210,7 +283,7 @@ export class LiveBotManager {
       if (phase === 'MISSION') {
         emitted.push(...this.stepMission(engine, bot, snap, difficulty, nowMs));
       } else if (phase === 'DISCUSSION') {
-        emitted.push(...this.stepDiscussion(engine, bot, snap, difficulty, nowMs, false));
+        emitted.push(...this.stepDiscussion(engine, bot, snap, difficulty, nowMs, false, side));
       } else if (phase === 'VOTING') {
         emitted.push(...this.stepVoting(engine, bot, snap, difficulty, nowMs, false));
       }
@@ -425,7 +498,8 @@ export class LiveBotManager {
     snap: ClientMatchSnapshot,
     difficulty: BotDifficulty,
     nowMs: number,
-    flush: boolean
+    flush: boolean,
+    side?: BotSideChannel
   ): EngineDomainEvent[] {
     if (snap.myState.isContained) return [];
     if (bot.discussionRound !== snap.round) {
@@ -482,12 +556,18 @@ export class LiveBotManager {
       }
 
       if (bot.lastDoorCrossed) {
+        side?.onTyping?.(bot.botId, 'is inspecting logs...', true);
         const chatRes = engine.sendChatMessage(
           bot.botId,
           `I crossed ${bot.lastDoorCrossed.doorId} into ${bot.lastDoorCrossed.room}.`,
           nextActionId(bot, 'chat_mv')
         );
         events.push(...chatRes.events);
+        side?.onTyping?.(bot.botId, 'is inspecting logs...', false);
+      }
+
+      if (bot.rng.next() < 0.35) {
+        side?.onEmote?.(bot.botId, snap.myState.team === 'SABOTEUR' ? 'THINK' : 'ALIBI');
       }
 
       bot.discussionStage = 1;
@@ -526,6 +606,7 @@ export class LiveBotManager {
             nextActionId(bot, 'chat_contra')
           );
           events.push(...cRes.events);
+          side?.onEmote?.(bot.botId, 'SUS');
         }
       }
     }
@@ -595,7 +676,8 @@ export class LiveBotManager {
     snap: ClientMatchSnapshot,
     difficulty: BotDifficulty,
     nowMs: number,
-    flush: boolean
+    flush: boolean,
+    side?: BotSideChannel
   ): EngineDomainEvent[] {
     if (snap.myState.isContained || bot.votedInRound === snap.round) return [];
     if (bot.votingRound !== snap.round) {

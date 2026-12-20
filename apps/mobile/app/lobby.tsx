@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { AVATAR_COLORS, AVATAR_IDS } from '@deception/shared';
+import { AgentAvatar } from '../src/components/AgentAvatar';
 import { ReportModal } from '../src/components/ReportModal';
 import { useMatchStore } from '../src/store/matchStore';
 import { CHAOS_PRESETS, COLORS } from '../src/theme';
@@ -14,6 +16,9 @@ export default function LobbyScreen() {
     snapshot,
     connected,
     errorBanner,
+    selectedAvatarId,
+    selectedAvatarColor,
+    setAvatarSelection,
     clearError,
     toggleReady,
     updatePreset,
@@ -103,6 +108,7 @@ export default function LobbyScreen() {
                     { backgroundColor: p.isConnected ? COLORS.emerald : COLORS.textDim },
                   ]}
                 />
+                <AgentAvatar avatarId={p.avatarId} color={p.avatarColor} size={28} />
                 <Text style={styles.playerName}>
                   {p.displayName} {p.isHost ? '★' : ''}
                 </Text>
@@ -148,6 +154,42 @@ export default function LobbyScreen() {
               </View>
             </View>
           ))}
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>Your Avatar</Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            {AVATAR_IDS.map((aid) => (
+              <Pressable
+                key={aid}
+                style={{
+                  borderWidth: selectedAvatarId === aid ? 2 : 0,
+                  borderColor: selectedAvatarColor,
+                  borderRadius: 99,
+                  padding: 1,
+                }}
+                onPress={() => void setAvatarSelection(aid, selectedAvatarColor)}
+              >
+                <AgentAvatar avatarId={aid} color={selectedAvatarColor} size={30} />
+              </Pressable>
+            ))}
+          </View>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            {AVATAR_COLORS.map((hex) => (
+              <Pressable
+                key={hex}
+                style={{
+                  width: 20,
+                  height: 20,
+                  borderRadius: 10,
+                  backgroundColor: hex,
+                  borderWidth: selectedAvatarColor === hex ? 2.5 : 0,
+                  borderColor: '#FFFFFF',
+                }}
+                onPress={() => void setAvatarSelection(selectedAvatarId, hex)}
+              />
+            ))}
+          </View>
         </View>
 
         {isHost && (

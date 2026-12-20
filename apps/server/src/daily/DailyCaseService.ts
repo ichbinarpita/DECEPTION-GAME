@@ -5,7 +5,7 @@ import {
   sanitizeClueCard,
   type ServerMatchState,
 } from '../engine/index.js';
-import type { ClueCard, RoleId, RoomId } from '@deception/shared';
+import { AVATAR_COLORS, AVATAR_IDS, type ClueCard, type RoleId, type RoomId } from '@deception/shared';
 
 export interface DailyCaseSuspect {
   id: string;
@@ -82,11 +82,13 @@ export function generateDailyCase(caseDate = getTodayUtcDate()): {
 
   const startMs = 0;
   const players = new Map(
-    suspects.map((s) => [
+    suspects.map((s, idx) => [
       s.id,
       {
         playerId: s.id,
         displayName: s.name,
+        avatarId: AVATAR_IDS[idx % AVATAR_IDS.length]!,
+        avatarColor: AVATAR_COLORS[idx % AVATAR_COLORS.length]!,
         role: (s.id === saboteur.id ? 'SABOTEUR' : 'INVESTIGATOR') as RoleId,
         team: (s.id === saboteur.id ? 'SABOTEUR' : 'CREW') as 'SABOTEUR' | 'CREW',
         isConnected: true,

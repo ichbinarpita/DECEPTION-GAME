@@ -38,7 +38,7 @@ export function FacilityMap({
   const [pingMode, setPingMode] = useState(false);
 
   useEffect(() => {
-    const id = setInterval(() => setNowMs(Date.now()), 200);
+    const id = setInterval(() => setNowMs(Date.now()), 80);
     return () => clearInterval(id);
   }, []);
 
@@ -75,14 +75,20 @@ export function FacilityMap({
 
   // Count visible players per room using full display names (fixes "Player, Player" truncation)
   const occupantsByRoom: Partial<Record<RoomId, string[]>> = {};
+  const occupantColorsByRoom: Partial<Record<RoomId, string[]>> = {};
   for (const p of publicPlayers) {
     if (p.visibleRoom && !p.isContained) {
       occupantsByRoom[p.visibleRoom] = [
         ...(occupantsByRoom[p.visibleRoom] ?? []),
         p.displayName,
       ];
+      occupantColorsByRoom[p.visibleRoom] = [
+        ...(occupantColorsByRoom[p.visibleRoom] ?? []),
+        p.avatarColor ?? COLORS.cyan,
+      ];
     }
   }
+  const radarPulse = (Math.sin(nowMs / 260) + 1) / 2; // 0 -> 1 smooth pulse
 
   const roomMissions = ROOM_MISSIONS[currentRoom] ?? [];
   const isSaboteur = myState.team === 'SABOTEUR' && !myState.isContained;
@@ -190,6 +196,34 @@ export function FacilityMap({
             );
           })}
 
+          {/* Glowing Live Transit Beam & Moving Dot (3.5s corridor animation) */}
+          {inTransit && myState.transitTargetRoom && (() => {
+            const fromMeta = ROOM_META[currentRoom];
+            const toMeta = ROOM_META[myState.transitTargetRoom];
+            const beamX = fromMeta.x + (toMeta.x - fromMeta.x) * transitProgress;
+            const beamY = fromMeta.y + (toMeta.y - fromMeta.y) * transitProgress;
+            return (
+              <G>
+                <Line
+                  x1={fromMeta.x}
+                  y1={fromMeta.y}
+                  x2={beamX}
+                  y2={beamY}
+                  stroke={COLORS.amber}
+                  strokeWidth={5}
+                  strokeOpacity={0.75}
+                />
+                <Circle
+                  cx={beamX}
+                  cy={beamY}
+                  r={9}
+                  fill="rgba(245,158,11,0.3)"
+                />
+                <Circle cx={beamX} cy={beamY} r={4.5} fill="#FEF08A" />
+              </G>
+            );
+          })()}
+
           {/* 6 Facility Room Nodes */}
           {FACILITY_GRAPH.nodes.map((roomId) => {
             const meta = ROOM_META[roomId];
@@ -204,6 +238,7 @@ export function FacilityMap({
             const isLocked = lockedRooms.has(roomId);
             const isDrifted = driftRooms.has(roomId);
             const count = occupantsByRoom[roomId]?.length ?? 0;
+            const colors = occupantColorsByRoom[roomId] ?? [];
 
             const fill = isCurrent
               ? 'rgba(34,211,238,0.22)'
@@ -229,14 +264,41 @@ export function FacilityMap({
 
             return (
               <G key={roomId} onPress={() => handleNodePress(roomId)}>
+                {isCurrent && (
+                  <Circle
+                    cx={meta.x}
+                    cy={meta.y}
+                    r={36 + radarPulse * 14}
+                    fill="none"
+                    stroke={COLORS.cyan}
+                    strokeWidth={1.8}
+                    strokeOpacity={0.55 - radarPulse * 0.45}
+                  />
+                )}
                 <Circle
                   cx={meta.x}
                   cy={meta.y}
-                  r={isCurrent ? 36 : 31}
+                  r={isCurrent ? 34 : 29}
                   fill={fill}
                   stroke={stroke}
                   strokeWidth={isCurrent || isAdj || isTarget ? 2.8 : 1.5}
                 />
+                {/* Distinct colored Agent Avatar dots on visible rooms */}
+                {colors.length > 0 && (
+                  <G>
+                    {colors.slice(0, 4).map((hex, i) => (
+                      <Circle
+                        key={`${roomId}_dot_${i}`}
+                        cx={meta.x - ((Math.min(colors.length, 4) - 1) * 5) + i * 10}
+                        cy={meta.y + 38}
+                        r={4.2}
+                        fill={hex}
+                        stroke="#060A13"
+                        strokeWidth={1}
+                      />
+                    ))}
+                  </G>
+                )}
                 <SvgText
                   x={meta.x}
                   y={meta.y + 3}

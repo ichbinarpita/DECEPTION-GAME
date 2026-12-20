@@ -1,4 +1,6 @@
 import {
+  AVATAR_COLORS,
+  AVATAR_IDS,
   FACILITY_GRAPH,
   ROLE_TO_TEAM,
   ROOM_MISSIONS,
@@ -110,6 +112,8 @@ export class MatchEngine {
       players.set(p.playerId, {
         playerId: p.playerId,
         displayName: p.displayName,
+        avatarId: p.avatarId ?? AVATAR_IDS[idx % AVATAR_IDS.length]!,
+        avatarColor: p.avatarColor ?? AVATAR_COLORS[idx % AVATAR_COLORS.length]!,
         role,
         team,
         isConnected: true,
