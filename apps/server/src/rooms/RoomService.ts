@@ -369,6 +369,44 @@ export class RoomService {
     return { room, events: startRes.events };
   }
 
+  public async rematchRoom(roomCode: string, hostUserId: string): Promise<RoomRecord> {
+    const room = this.getRoomByCode(roomCode);
+    if (!room) throw new RoomServiceError('ROOM_NOT_FOUND', 'Room not found', 404);
+    if (room.hostUserId !== hostUserId) {
+      throw new RoomServiceError('FORBIDDEN', 'Only host can trigger Rematch', 403);
+    }
+    const isEnded =
+      room.status === 'ENDED' || room.engine?.getPhase() === 'ENDED';
+    if (!isEnded) {
+      throw new RoomServiceError(
+        'MATCH_STILL_ACTIVE',
+        'Cannot rematch until the current match ends',
+        409
+      );
+    }
+
+    room.status = 'LOBBY';
+    room.engine = null;
+    room.matchId = null;
+    room.lastPersistedGtCount = 0;
+    room.truthTimelineBroadcasted = false;
+
+    for (const member of room.members.values()) {
+      // Keep connected friends ready for a 1-tap rematch start
+      member.isReady = member.isConnected;
+    }
+
+    await this.eventStore.upsertRoom({
+      id: room.roomId,
+      roomCode: room.roomCode,
+      hostUserId: room.hostUserId,
+      preset: room.preset,
+      maxPlayers: room.maxPlayers,
+      status: room.status,
+    });
+    return room;
+  }
+
   public markConnected(roomCode: string, userId: string, isConnected: boolean): void {
     const room = this.getRoomByCode(roomCode);
     if (!room) return;
@@ -409,6 +447,13 @@ export class RoomService {
     }
 
     if (raw.phase === 'ENDED' && raw.winningTeam) {
+      const timeline = room.engine.getTruthTimeline();
+      const awardByPlayer = new Map<string, string>();
+      for (const a of timeline.awards) {
+        if (!awardByPlayer.has(a.playerId)) {
+          awardByPlayer.set(a.playerId, a.title);
+        }
+      }
       await this.eventStore.endMatch(
         room.matchId,
         raw.winningTeam,
@@ -421,6 +466,7 @@ export class RoomService {
             roleId: p.role,
             team: p.team,
             finalContained: p.isContained,
+            awardTitle: awardByPlayer.get(uid),
             result: p.team === raw.winningTeam ? 'WIN' : 'LOSS',
           };
         })

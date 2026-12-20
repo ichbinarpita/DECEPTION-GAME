@@ -45,6 +45,41 @@ export interface StoredMatchPlayer {
   result?: 'WIN' | 'LOSS';
 }
 
+export interface StoredModerationReport {
+  id: string;
+  reporterId: string;
+  reportedUserId: string;
+  matchId?: string;
+  category: string;
+  chatExcerpt?: string;
+  status: 'open' | 'reviewed' | 'resolved';
+  createdAt: Date;
+}
+
+export interface DailyCaseStats {
+  completionCount: number;
+  correctCount: number;
+  solveRate: number;
+}
+
+export interface UserProfileSummary {
+  userId: string;
+  matchesPlayed: number;
+  wins: number;
+  losses: number;
+  roleStats: Record<string, { played: number; wins: number }>;
+  awardsEarned: Array<{ matchId: string; title: string }>;
+  recentMatches: Array<{
+    matchId: string;
+    roleId: RoleId;
+    team: Team;
+    result: 'WIN' | 'LOSS';
+    awardTitle?: string;
+    endedAt?: Date;
+  }>;
+  dailyStreak: number;
+}
+
 export interface EventStore {
   readonly mode: 'postgres' | 'memory';
   createGuestUser(displayName: string): Promise<StoredUser>;
@@ -60,6 +95,17 @@ export interface EventStore {
   upsertServerClue(matchId: string, clue: ServerClueRecord): Promise<void>;
   recordVote(matchId: string, round: number, voterId: string, targetId: string): Promise<void>;
   getGroundTruthLog(matchId: string): Promise<GroundTruthEvent[]>;
+  recordDailyAttempt(
+    caseDate: string,
+    userId: string,
+    correct: boolean
+  ): Promise<{ stats: DailyCaseStats; streak: number }>;
+  getDailyStats(caseDate: string): Promise<DailyCaseStats>;
+  createModerationReport(
+    report: Omit<StoredModerationReport, 'id' | 'status' | 'createdAt'>
+  ): Promise<StoredModerationReport>;
+  getModerationReports(): Promise<StoredModerationReport[]>;
+  getUserProfileSummary(userId: string): Promise<UserProfileSummary>;
   close(): Promise<void>;
 }
 
@@ -76,6 +122,9 @@ export class InMemoryEventStore implements EventStore {
   public readonly groundTruthByMatch = new Map<string, GroundTruthEvent[]>();
   public readonly cluesByMatch = new Map<string, Map<string, ServerClueRecord>>();
   public readonly votesByMatch = new Map<string, Set<string>>();
+  public readonly dailyStats = new Map<string, { completionCount: number; correctCount: number }>();
+  public readonly userStreaks = new Map<string, { streak: number; lastCorrectDate: string }>();
+  public readonly moderationReports: StoredModerationReport[] = [];
 
   async createGuestUser(displayName: string): Promise<StoredUser> {
     const user: StoredUser = {
@@ -147,6 +196,116 @@ export class InMemoryEventStore implements EventStore {
 
   async getGroundTruthLog(matchId: string): Promise<GroundTruthEvent[]> {
     return [...(this.groundTruthByMatch.get(matchId) ?? [])];
+  }
+
+  async recordDailyAttempt(
+    caseDate: string,
+    userId: string,
+    correct: boolean
+  ): Promise<{ stats: DailyCaseStats; streak: number }> {
+    const entry = this.dailyStats.get(caseDate) ?? { completionCount: 0, correctCount: 0 };
+    entry.completionCount += 1;
+    if (correct) entry.correctCount += 1;
+    this.dailyStats.set(caseDate, entry);
+
+    const prev = this.userStreaks.get(userId) ?? { streak: 0, lastCorrectDate: '' };
+    let nextStreak = prev.streak;
+    if (correct) {
+      if (prev.lastCorrectDate !== caseDate) {
+        nextStreak = prev.streak + 1;
+        this.userStreaks.set(userId, { streak: nextStreak, lastCorrectDate: caseDate });
+      }
+    } else if (prev.lastCorrectDate !== caseDate) {
+      nextStreak = 0;
+      this.userStreaks.set(userId, { streak: 0, lastCorrectDate: prev.lastCorrectDate });
+    }
+
+    const solveRate =
+      entry.completionCount > 0
+        ? Math.round((entry.correctCount / entry.completionCount) * 1000) / 10
+        : 0;
+    return {
+      stats: {
+        completionCount: entry.completionCount,
+        correctCount: entry.correctCount,
+        solveRate,
+      },
+      streak: nextStreak,
+    };
+  }
+
+  async getDailyStats(caseDate: string): Promise<DailyCaseStats> {
+    const entry = this.dailyStats.get(caseDate) ?? { completionCount: 0, correctCount: 0 };
+    const solveRate =
+      entry.completionCount > 0
+        ? Math.round((entry.correctCount / entry.completionCount) * 1000) / 10
+        : 0;
+    return { ...entry, solveRate };
+  }
+
+  async createModerationReport(
+    report: Omit<StoredModerationReport, 'id' | 'status' | 'createdAt'>
+  ): Promise<StoredModerationReport> {
+    const saved: StoredModerationReport = {
+      id: randomUUID(),
+      ...report,
+      status: 'open',
+      createdAt: new Date(),
+    };
+    this.moderationReports.push(saved);
+    return saved;
+  }
+
+  async getModerationReports(): Promise<StoredModerationReport[]> {
+    return [...this.moderationReports];
+  }
+
+  async getUserProfileSummary(userId: string): Promise<UserProfileSummary> {
+    let matchesPlayed = 0;
+    let wins = 0;
+    let losses = 0;
+    const roleStats: Record<string, { played: number; wins: number }> = {};
+    const awardsEarned: Array<{ matchId: string; title: string }> = [];
+    const recentMatches: UserProfileSummary['recentMatches'] = [];
+
+    for (const [matchId, players] of this.matchPlayers.entries()) {
+      const match = this.matches.get(matchId);
+      if (!match?.endedAt) continue;
+      const mine = players.find((p) => p.userId === userId);
+      if (!mine || !mine.result) continue;
+
+      matchesPlayed += 1;
+      if (mine.result === 'WIN') wins += 1;
+      else losses += 1;
+
+      const rs = roleStats[mine.roleId] ?? { played: 0, wins: 0 };
+      rs.played += 1;
+      if (mine.result === 'WIN') rs.wins += 1;
+      roleStats[mine.roleId] = rs;
+
+      if (mine.awardTitle) {
+        awardsEarned.push({ matchId, title: mine.awardTitle });
+      }
+      recentMatches.push({
+        matchId,
+        roleId: mine.roleId,
+        team: mine.team,
+        result: mine.result,
+        awardTitle: mine.awardTitle,
+        endedAt: match.endedAt,
+      });
+    }
+
+    return {
+      userId,
+      matchesPlayed,
+      wins,
+      losses,
+      roleStats,
+      awardsEarned,
+      recentMatches: recentMatches.reverse().slice(0, 15),
+      dailyStreak: this.userStreaks.get(userId)?.streak ?? 0,
+    };
   }
 
   async close(): Promise<void> {
@@ -310,6 +469,159 @@ export class PostgresEventStore implements EventStore {
       doorId: (row.door_id ?? undefined) as string | undefined,
       meta: (row.meta_json ?? {}) as Record<string, unknown>,
     }));
+  }
+
+  async recordDailyAttempt(
+    caseDate: string,
+    _userId: string,
+    correct: boolean
+  ): Promise<{ stats: DailyCaseStats; streak: number }> {
+    const res = await this.pool.query(
+      `INSERT INTO daily_cases (case_date, seed_json, solution_actor, completion_count, solve_rate)
+       VALUES ($1, '{}'::jsonb, 'server', 1, $2)
+       ON CONFLICT (case_date) DO UPDATE SET
+         completion_count = daily_cases.completion_count + 1,
+         solve_rate = ROUND(
+           ((daily_cases.solve_rate * daily_cases.completion_count / 100.0) + ($2::numeric / 100.0))
+           / (daily_cases.completion_count + 1) * 100.0,
+           1
+         )
+       RETURNING completion_count, solve_rate`,
+      [caseDate, correct ? 100 : 0]
+    );
+    const row = res.rows[0] as { completion_count: number; solve_rate: string };
+    const solveRate = Number(row.solve_rate ?? 0);
+    return {
+      stats: {
+        completionCount: row.completion_count,
+        correctCount: Math.round((row.completion_count * solveRate) / 100),
+        solveRate,
+      },
+      streak: correct ? 1 : 0,
+    };
+  }
+
+  async getDailyStats(caseDate: string): Promise<DailyCaseStats> {
+    const res = await this.pool.query(
+      `SELECT completion_count, solve_rate FROM daily_cases WHERE case_date = $1`,
+      [caseDate]
+    );
+    if (res.rows.length === 0) {
+      return { completionCount: 0, correctCount: 0, solveRate: 0 };
+    }
+    const row = res.rows[0] as { completion_count: number; solve_rate: string };
+    const solveRate = Number(row.solve_rate ?? 0);
+    return {
+      completionCount: row.completion_count,
+      correctCount: Math.round((row.completion_count * solveRate) / 100),
+      solveRate,
+    };
+  }
+
+  async createModerationReport(
+    report: Omit<StoredModerationReport, 'id' | 'status' | 'createdAt'>
+  ): Promise<StoredModerationReport> {
+    const id = randomUUID();
+    const res = await this.pool.query(
+      `INSERT INTO moderation_reports (id, reporter_id, reported_user_id, match_id, category, chat_excerpt)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING id, reporter_id, reported_user_id, match_id, category, chat_excerpt, status, created_at`,
+      [
+        id,
+        report.reporterId,
+        report.reportedUserId,
+        report.matchId ?? null,
+        report.category,
+        report.chatExcerpt ?? null,
+      ]
+    );
+    const row = res.rows[0] as {
+      id: string;
+      reporter_id: string;
+      reported_user_id: string;
+      match_id: string | null;
+      category: string;
+      chat_excerpt: string | null;
+      status: 'open' | 'reviewed' | 'resolved';
+      created_at: Date;
+    };
+    return {
+      id: row.id,
+      reporterId: row.reporter_id,
+      reportedUserId: row.reported_user_id,
+      matchId: row.match_id ?? undefined,
+      category: row.category,
+      chatExcerpt: row.chat_excerpt ?? undefined,
+      status: row.status,
+      createdAt: row.created_at,
+    };
+  }
+
+  async getModerationReports(): Promise<StoredModerationReport[]> {
+    const res = await this.pool.query(
+      `SELECT id, reporter_id, reported_user_id, match_id, category, chat_excerpt, status, created_at
+       FROM moderation_reports ORDER BY created_at DESC LIMIT 100`
+    );
+    return res.rows.map((row) => ({
+      id: row.id as string,
+      reporterId: row.reporter_id as string,
+      reportedUserId: row.reported_user_id as string,
+      matchId: (row.match_id ?? undefined) as string | undefined,
+      category: row.category as string,
+      chatExcerpt: (row.chat_excerpt ?? undefined) as string | undefined,
+      status: row.status as 'open' | 'reviewed' | 'resolved',
+      createdAt: row.created_at as Date,
+    }));
+  }
+
+  async getUserProfileSummary(userId: string): Promise<UserProfileSummary> {
+    const res = await this.pool.query(
+      `SELECT mp.match_id, mp.role_id, mp.team, mp.result, mp.award_title, m.ended_at
+       FROM match_players mp
+       JOIN matches m ON m.id = mp.match_id
+       WHERE mp.user_id = $1 AND m.ended_at IS NOT NULL
+       ORDER BY m.ended_at DESC LIMIT 50`,
+      [userId]
+    );
+    let wins = 0;
+    let losses = 0;
+    const roleStats: Record<string, { played: number; wins: number }> = {};
+    const awardsEarned: Array<{ matchId: string; title: string }> = [];
+    const recentMatches: UserProfileSummary['recentMatches'] = [];
+
+    for (const row of res.rows) {
+      const result = (row.result as 'WIN' | 'LOSS') ?? 'LOSS';
+      if (result === 'WIN') wins += 1;
+      else losses += 1;
+      const roleId = row.role_id as RoleId;
+      const rs = roleStats[roleId] ?? { played: 0, wins: 0 };
+      rs.played += 1;
+      if (result === 'WIN') rs.wins += 1;
+      roleStats[roleId] = rs;
+      const awardTitle = (row.award_title ?? undefined) as string | undefined;
+      if (awardTitle) {
+        awardsEarned.push({ matchId: row.match_id as string, title: awardTitle });
+      }
+      recentMatches.push({
+        matchId: row.match_id as string,
+        roleId,
+        team: row.team as Team,
+        result,
+        awardTitle,
+        endedAt: row.ended_at as Date,
+      });
+    }
+
+    return {
+      userId,
+      matchesPlayed: res.rows.length,
+      wins,
+      losses,
+      roleStats,
+      awardsEarned,
+      recentMatches,
+      dailyStreak: 0,
+    };
   }
 
   async close(): Promise<void> {

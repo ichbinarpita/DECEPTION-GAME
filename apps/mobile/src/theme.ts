@@ -66,12 +66,12 @@ export const ROLE_INFO: Record<RoleId, { label: string; ability: string; accent:
 };
 
 export const ROOM_META: Record<RoomId, { label: string; short: string; x: number; y: number }> = {
-  CONTROL: { label: 'Control', short: 'CTRL', x: 92, y: 74 },
-  SECURITY: { label: 'Security', short: 'SEC', x: 268, y: 74 },
-  HUB: { label: 'Central Hub', short: 'HUB', x: 180, y: 178 },
-  POWER: { label: 'Power Core', short: 'PWR', x: 288, y: 248 },
-  LAB: { label: 'Research Lab', short: 'LAB', x: 72, y: 274 },
-  MEDICAL: { label: 'Medical Bay', short: 'MED', x: 188, y: 318 },
+  CONTROL: { label: 'Control', short: 'CTRL', x: 90, y: 52 },
+  SECURITY: { label: 'Security', short: 'SEC', x: 270, y: 52 },
+  HUB: { label: 'Central Hub', short: 'HUB', x: 180, y: 138 },
+  POWER: { label: 'Power Core', short: 'PWR', x: 290, y: 204 },
+  LAB: { label: 'Research Lab', short: 'LAB', x: 70, y: 214 },
+  MEDICAL: { label: 'Medical Bay', short: 'MED', x: 184, y: 248 },
 };
 
 export const CHAOS_PRESETS: Array<{ id: ChaosPreset; label: string; desc: string }> = [
@@ -103,23 +103,46 @@ export const SABOTAGE_META: Record<
   },
 };
 
-export function clueBadgeStyle(visibleType: ClueCard['visibleType']): {
+export function clueBadgeStyle(
+  visibleType: ClueCard['visibleType'],
+  colorblindMode = false
+): {
   color: string;
   bg: string;
   label: string;
 } {
   switch (visibleType) {
     case 'VERIFIED':
-      return { color: COLORS.cyan, bg: COLORS.cyanBg, label: 'VERIFIED' };
+      return {
+        color: COLORS.cyan,
+        bg: COLORS.cyanBg,
+        label: colorblindMode ? '● VERIFIED' : 'VERIFIED',
+      };
     case 'PRIVATE':
-      return { color: COLORS.violet, bg: COLORS.violetBg, label: 'PRIVATE' };
+      return {
+        color: COLORS.violet,
+        bg: COLORS.violetBg,
+        label: colorblindMode ? '◆ PRIVATE' : 'PRIVATE',
+      };
     case 'CONTEXTUAL':
-      return { color: COLORS.amber, bg: COLORS.amberBg, label: 'CONTEXTUAL' };
+      return {
+        color: COLORS.amber,
+        bg: COLORS.amberBg,
+        label: colorblindMode ? '▲ CONTEXTUAL' : 'CONTEXTUAL',
+      };
     case 'INCOMPLETE':
-      return { color: COLORS.textMuted, bg: 'rgba(148,163,184,0.14)', label: 'INCOMPLETE' };
+      return {
+        color: COLORS.textMuted,
+        bg: 'rgba(148,163,184,0.14)',
+        label: colorblindMode ? '○ INCOMPLETE' : 'INCOMPLETE',
+      };
     case 'UNVERIFIED':
     default:
-      return { color: COLORS.textDim, bg: 'rgba(100,116,139,0.18)', label: 'UNVERIFIED' };
+      return {
+        color: COLORS.textDim,
+        bg: 'rgba(100,116,139,0.18)',
+        label: colorblindMode ? '■ UNVERIFIED' : 'UNVERIFIED',
+      };
   }
 }
 

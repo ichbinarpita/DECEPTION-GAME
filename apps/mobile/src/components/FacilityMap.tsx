@@ -19,6 +19,7 @@ import { COLORS, ROOM_META, SABOTAGE_META, formatCountdown } from '../theme';
 
 interface FacilityMapProps {
   snapshot: ClientMatchSnapshot;
+  colorblindMode?: boolean;
   onMove: (targetRoom: RoomId) => void;
   onOpenMission: (missionId: string, room: RoomId) => void;
   onSabotage: (kind: SabotageKind, targetRoom: RoomId) => void;
@@ -27,6 +28,7 @@ interface FacilityMapProps {
 
 export function FacilityMap({
   snapshot,
+  colorblindMode = false,
   onMove,
   onOpenMission,
   onSabotage,
@@ -71,13 +73,13 @@ export function FacilityMap({
     (s) => s.kind === 'SENSOR_BLACKOUT' && s.endsAtMs > nowMs
   );
 
-  // Count visible players per room
+  // Count visible players per room using full display names (fixes "Player, Player" truncation)
   const occupantsByRoom: Partial<Record<RoomId, string[]>> = {};
   for (const p of publicPlayers) {
     if (p.visibleRoom && !p.isContained) {
       occupantsByRoom[p.visibleRoom] = [
         ...(occupantsByRoom[p.visibleRoom] ?? []),
-        p.displayName.slice(0, 6),
+        p.displayName,
       ];
     }
   }
@@ -133,9 +135,9 @@ export function FacilityMap({
         </View>
       )}
 
-      {/* 6-Node Tactical SVG Graph */}
+      {/* 6-Node Tactical SVG Graph (compact portrait fit) */}
       <View style={styles.mapCard}>
-        <Svg width="100%" height={370} viewBox="0 0 360 370">
+        <Svg width="100%" height={290} viewBox="0 0 360 296">
           {/* Corridor Edges & Door Labels D1–D8 */}
           {FACILITY_GRAPH.edges.map((edge) => {
             const a = ROOM_META[edge.from];
@@ -311,9 +313,13 @@ export function FacilityMap({
         {/* Visible players in current/visible rooms */}
         <View style={styles.playersRow}>
           <Text style={styles.sectionMini}>
-            Location: <Text style={styles.boldCyan}>{ROOM_META[currentRoom].label}</Text>
+            Location:{' '}
+            <Text style={styles.boldCyan}>
+              {colorblindMode ? '● ' : ''}
+              {ROOM_META[currentRoom].label}
+            </Text>
           </Text>
-          <Text style={styles.sectionMini}>
+          <Text style={[styles.sectionMini, styles.visibleNames]} numberOfLines={2}>
             Visible: {(occupantsByRoom[currentRoom] ?? []).join(', ') || 'Alone'}
           </Text>
         </View>
@@ -458,20 +464,22 @@ const styles = StyleSheet.create({
   playersRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
+    gap: 10,
     paddingHorizontal: 6,
     paddingTop: 4,
     borderTopWidth: 1,
     borderTopColor: 'rgba(148,163,184,0.12)',
   },
   sectionMini: { color: COLORS.textMuted, fontSize: 12 },
+  visibleNames: { flex: 1, textAlign: 'right' },
   boldCyan: { color: COLORS.cyan, fontWeight: '700' },
   card: {
     backgroundColor: COLORS.glass,
     borderWidth: 1,
     borderColor: COLORS.glassBorder,
     borderRadius: 14,
-    padding: 12,
-    gap: 8,
+    padding: 10,
+    gap: 6,
   },
   sabCard: { borderColor: 'rgba(244,63,94,0.45)' },
   rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },

@@ -10,6 +10,8 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { DailyCaseModal } from '../src/components/DailyCaseModal';
+import { HowToPlayModal } from '../src/components/HowToPlayModal';
 import { useMatchStore } from '../src/store/matchStore';
 import { COLORS } from '../src/theme';
 
@@ -21,15 +23,21 @@ export default function HomeScreen() {
     user,
     loading,
     errorBanner,
+    dailyStreak,
+    colorblindMode,
     clearError,
     loginGuest,
     createRoom,
     joinRoom,
+    fetchDailyCase,
+    submitDailyCase,
   } = useMatchStore();
 
   const [displayName, setDisplayName] = useState(user?.displayName ?? '');
   const [roomCode, setRoomCode] = useState('');
   const [showServerConfig, setShowServerConfig] = useState(false);
+  const [showDailyCase, setShowDailyCase] = useState(false);
+  const [showHowToPlay, setShowHowToPlay] = useState(false);
 
   const ensureSignedIn = async (): Promise<boolean> => {
     if (user) return true;
@@ -60,6 +68,39 @@ export default function HomeScreen() {
             Everyone has a secret. Nobody has the complete truth.
           </Text>
         </View>
+
+        {/* Quick Actions: Onboarding Guide & Profile/Settings */}
+        <View style={styles.utilityRow}>
+          <Pressable
+            style={styles.utilityBtn}
+            onPress={() => setShowHowToPlay(true)}
+          >
+            <Text style={styles.utilityText}>? How to Play</Text>
+          </Pressable>
+          <Pressable
+            style={styles.utilityBtn}
+            onPress={() => router.push('/profile')}
+          >
+            <Text style={styles.utilityText}>
+              ⚙ Profile{colorblindMode ? ' (CB)' : ''}
+            </Text>
+          </Pressable>
+        </View>
+
+        {/* Daily 60-Second Solo Deduction Case Card */}
+        <Pressable
+          style={styles.dailyCard}
+          onPress={() => setShowDailyCase(true)}
+        >
+          <View style={styles.dailyHeader}>
+            <Text style={styles.dailyKicker}>SOLO MODE · PLAY ANYTIME</Text>
+            <Text style={styles.dailyStreak}>🔥 Streak: {dailyStreak}</Text>
+          </View>
+          <Text style={styles.dailyTitle}>Daily 60-Second Deduction Case</Text>
+          <Text style={styles.dailySub}>
+            4 facility logs. 1 subtle forgery. Catch the Saboteur before time runs out.
+          </Text>
+        </Pressable>
 
         {errorBanner && (
           <Pressable style={styles.errorBox} onPress={clearError}>
@@ -101,7 +142,7 @@ export default function HomeScreen() {
                 onChangeText={setServerUrl}
               />
               <Text style={styles.hint}>
-                Browser tabs: http://localhost:3001 · Android Expo Go: enter your PC LAN IP.
+                Expo Go on Android auto-detects your PC LAN IP; override here if needed.
               </Text>
             </View>
           )}
@@ -147,6 +188,19 @@ export default function HomeScreen() {
             <Text style={styles.secondaryBtnText}>Join Room</Text>
           </Pressable>
         </View>
+
+        <DailyCaseModal
+          visible={showDailyCase}
+          colorblindMode={colorblindMode}
+          onClose={() => setShowDailyCase(false)}
+          onFetchCase={fetchDailyCase}
+          onSubmitCase={submitDailyCase}
+        />
+
+        <HowToPlayModal
+          visible={showHowToPlay}
+          onClose={() => setShowHowToPlay(false)}
+        />
       </ScrollView>
     </SafeAreaView>
   );
@@ -154,8 +208,8 @@ export default function HomeScreen() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: COLORS.bg },
-  container: { padding: 20, gap: 16, justifyContent: 'center', flexGrow: 1 },
-  hero: { alignItems: 'center', gap: 8, marginBottom: 8 },
+  container: { padding: 18, gap: 12, justifyContent: 'center', flexGrow: 1 },
+  hero: { alignItems: 'center', gap: 6, marginBottom: 2 },
   badge: {
     color: COLORS.cyan,
     backgroundColor: COLORS.cyanBg,
@@ -168,14 +222,38 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     letterSpacing: 1.5,
   },
-  title: { color: COLORS.text, fontSize: 40, fontWeight: '900', letterSpacing: 4 },
-  tagline: { color: COLORS.textMuted, fontSize: 13, textAlign: 'center' },
+  title: { color: COLORS.text, fontSize: 38, fontWeight: '900', letterSpacing: 4 },
+  tagline: { color: COLORS.textMuted, fontSize: 12.5, textAlign: 'center' },
+  utilityRow: { flexDirection: 'row', gap: 10 },
+  utilityBtn: {
+    flex: 1,
+    backgroundColor: COLORS.glass,
+    borderWidth: 1,
+    borderColor: COLORS.glassBorder,
+    borderRadius: 10,
+    paddingVertical: 9,
+    alignItems: 'center',
+  },
+  utilityText: { color: COLORS.cyan, fontSize: 12, fontWeight: '800' },
+  dailyCard: {
+    backgroundColor: COLORS.amberBg,
+    borderWidth: 1.2,
+    borderColor: COLORS.amber,
+    borderRadius: 14,
+    padding: 13,
+    gap: 3,
+  },
+  dailyHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  dailyKicker: { color: COLORS.amber, fontSize: 9.5, fontWeight: '800', letterSpacing: 1.2 },
+  dailyStreak: { color: COLORS.text, fontSize: 11, fontWeight: '800' },
+  dailyTitle: { color: COLORS.text, fontSize: 15, fontWeight: '900' },
+  dailySub: { color: COLORS.textMuted, fontSize: 11.5 },
   errorBox: {
     backgroundColor: COLORS.crimsonBg,
     borderWidth: 1,
     borderColor: COLORS.crimson,
     borderRadius: 12,
-    padding: 12,
+    padding: 10,
   },
   errorText: { color: COLORS.crimson, fontSize: 12, fontWeight: '700' },
   card: {
@@ -183,8 +261,8 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.glassBorder,
     borderRadius: 16,
-    padding: 16,
-    gap: 12,
+    padding: 14,
+    gap: 10,
   },
   label: { color: COLORS.textMuted, fontSize: 11, fontWeight: '800', letterSpacing: 1 },
   input: {
@@ -193,7 +271,7 @@ const styles = StyleSheet.create({
     borderColor: COLORS.glassBorder,
     borderRadius: 12,
     paddingHorizontal: 14,
-    paddingVertical: 12,
+    paddingVertical: 11,
     color: COLORS.text,
     fontSize: 15,
     fontWeight: '600',
@@ -204,15 +282,16 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingVertical: 2,
+    gap: 8,
   },
   serverToggleText: { color: COLORS.cyan, fontSize: 12, fontWeight: '700' },
-  serverPreview: { color: COLORS.textDim, fontSize: 11 },
+  serverPreview: { color: COLORS.textDim, fontSize: 10.5, flexShrink: 1 },
   serverBox: { gap: 6 },
   hint: { color: COLORS.textDim, fontSize: 11, lineHeight: 15 },
   primaryBtn: {
     backgroundColor: COLORS.cyan,
     borderRadius: 12,
-    paddingVertical: 14,
+    paddingVertical: 13,
     alignItems: 'center',
   },
   primaryBtnText: { color: '#060A13', fontWeight: '900', fontSize: 15 },
@@ -221,7 +300,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.emerald,
     borderRadius: 12,
-    paddingVertical: 13,
+    paddingVertical: 12,
     alignItems: 'center',
   },
   secondaryBtnText: { color: COLORS.emerald, fontWeight: '800', fontSize: 14 },

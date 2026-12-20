@@ -16,18 +16,26 @@ import {
 } from '@deception/shared';
 import type { ChatItem } from '../store/matchStore';
 import { COLORS, clueBadgeStyle } from '../theme';
+import { ReportModal } from './ReportModal';
 
 interface PinboardProps {
   snapshot: ClientMatchSnapshot;
   chatMessages: ChatItem[];
   whisperMessages: ChatItem[];
   analystAudited: boolean;
+  colorblindMode?: boolean;
   onShareClue: (clueId: string, redactField?: 'actor' | 'room' | 'timeWindow') => void;
   onForgeClue: (clueId: string, field: 'actor' | 'room', fakeValue: string) => void;
   onReactToClue: (clueId: string, reaction: ClueReaction) => void;
   onAnalystAudit: (clueId: string) => void;
   onSendChat: (text: string) => void;
   onSendWhisper: (targetPlayerId: string, text: string) => void;
+  onBlockUser: (userId: string) => void;
+  onReportPlayer: (
+    reportedUserId: string,
+    category: 'HARASSMENT' | 'CHEATING' | 'SPAM' | 'GRIEFING' | 'OTHER',
+    chatExcerpt?: string
+  ) => void;
 }
 
 export function Pinboard({
@@ -35,13 +43,21 @@ export function Pinboard({
   chatMessages,
   whisperMessages,
   analystAudited,
+  colorblindMode = false,
   onShareClue,
   onForgeClue,
   onReactToClue,
   onAnalystAudit,
   onSendChat,
   onSendWhisper,
+  onBlockUser,
+  onReportPlayer,
 }: PinboardProps) {
+  const [reportTarget, setReportTarget] = useState<{
+    userId: string;
+    name: string;
+    excerpt?: string;
+  } | null>(null);
   const [drawerTab, setDrawerTab] = useState<'CASE' | 'CHAT' | 'WHISPER'>('CASE');
   const [chatText, setChatText] = useState('');
   const [whisperTarget, setWhisperTarget] = useState<string | null>(
@@ -94,7 +110,7 @@ export function Pinboard({
             </Text>
           ) : (
             snapshot.pinnedClues.map((clue) => {
-              const badge = clueBadgeStyle(clue.visibleType);
+              const badge = clueBadgeStyle(clue.visibleType, colorblindMode);
               return (
                 <View key={clue.clueId} style={styles.clueCard}>
                   <View style={styles.clueTopRow}>
@@ -184,7 +200,7 @@ export function Pinboard({
               <Text style={styles.emptyText}>No pocket clues yet.</Text>
             ) : (
               snapshot.myState.privateClues.map((clue) => {
-                const badge = clueBadgeStyle(clue.visibleType);
+                const badge = clueBadgeStyle(clue.visibleType, colorblindMode);
                 const alreadyPinned = pinnedIds.has(clue.clueId);
                 return (
                   <Pressable
@@ -224,7 +240,22 @@ export function Pinboard({
             <ScrollView style={styles.chatScroll} contentContainerStyle={{ gap: 6 }}>
               {chatMessages.map((m) => (
                 <View key={m.id} style={styles.chatBubble}>
-                  <Text style={styles.chatSender}>{playerName(m.senderId)}</Text>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <Text style={styles.chatSender}>{playerName(m.senderId)}</Text>
+                    {m.senderId !== snapshot.myState.playerId && (
+                      <Pressable
+                        onPress={() =>
+                          setReportTarget({
+                            userId: m.senderId,
+                            name: playerName(m.senderId),
+                            excerpt: m.text,
+                          })
+                        }
+                      >
+                        <Text style={{ color: COLORS.textDim, fontSize: 10 }}>⋯ Report</Text>
+                      </Pressable>
+                    )}
+                  </View>
                   <Text style={styles.chatBody}>{m.text}</Text>
                 </View>
               ))}
@@ -430,6 +461,19 @@ export function Pinboard({
           </View>
         </View>
       </Modal>
+      <ReportModal
+        visible={reportTarget !== null}
+        targetName={reportTarget?.name ?? 'Player'}
+        onClose={() => setReportTarget(null)}
+        onBlock={() => {
+          if (reportTarget) onBlockUser(reportTarget.userId);
+        }}
+        onReport={(category) => {
+          if (reportTarget) {
+            onReportPlayer(reportTarget.userId, category, reportTarget.excerpt);
+          }
+        }}
+      />
     </View>
   );
 }

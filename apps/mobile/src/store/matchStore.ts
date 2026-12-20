@@ -1,19 +1,86 @@
+import { Platform } from 'react-native';
+import Constants from 'expo-constants';
 import { create } from 'zustand';
 import { io, type Socket } from 'socket.io-client';
 import type {
   ChaosPreset,
   ClientMatchSnapshot,
   ClientToServerEvents,
+  ClueCard,
   ClueReaction,
   PublicLobbySnapshot,
+  RoleId,
   RoomId,
   SabotageKind,
   ServerToClientEvents,
+  Team,
   TruthTimelinePayload,
 } from '@deception/shared';
 import { generateActionId } from '../utils/id';
 
 type TypedSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
+
+export interface DailyCasePayload {
+  caseDate: string;
+  title: string;
+  briefing: string;
+  timeLimitSec: number;
+  suspects: Array<{ id: string; name: string }>;
+  logs: ClueCard[];
+  stats: { completionCount: number; correctCount: number; solveRate: number };
+}
+
+export interface DailyCaseResult {
+  correct: boolean;
+  timedOut: boolean;
+  saboteurId: string;
+  saboteurName: string;
+  contradictionLogIds: [string, string];
+  explanation: string;
+  streak: number;
+  stats: { completionCount: number; correctCount: number; solveRate: number };
+}
+
+export interface ProfileSummary {
+  matchesPlayed: number;
+  wins: number;
+  losses: number;
+  roleStats: Record<string, { played: number; wins: number }>;
+  awardsEarned: Array<{ matchId: string; title: string }>;
+  recentMatches: Array<{
+    matchId: string;
+    roleId: RoleId;
+    team: Team;
+    result: 'WIN' | 'LOSS';
+    awardTitle?: string;
+    endedAt?: string;
+  }>;
+  dailyStreak: number;
+}
+
+/**
+ * Auto-detects PC's LAN IP when running inside native Expo Go (replaces Metro
+ * port 8081 with backend port 3001). Defaults cleanly to localhost on Web.
+ */
+function detectDefaultServerUrl(): string {
+  if (Platform.OS === 'web') {
+    if (typeof window !== 'undefined' && window.location?.hostname) {
+      return `http://${window.location.hostname}:3001`;
+    }
+    return 'http://localhost:3001';
+  }
+  const hostUri =
+    Constants.expoConfig?.hostUri ??
+    (Constants.manifest2 as { extra?: { expoGo?: { debuggerHost?: string } } } | null)
+      ?.extra?.expoGo?.debuggerHost;
+  if (hostUri && typeof hostUri === 'string') {
+    const host = hostUri.split(':')[0];
+    if (host && host.length > 0) {
+      return `http://${host}:3001`;
+    }
+  }
+  return 'http://localhost:3001';
+}
 
 export interface ChatItem {
   id: string;
@@ -46,10 +113,16 @@ interface MatchStoreState {
   myVoteTarget: string | 'SKIP' | null;
   medicShieldTarget: string | null;
   analystAudited: boolean;
+  colorblindMode: boolean;
+  blockedUserIds: string[];
+  dailyStreak: number;
+  profileSummary: ProfileSummary | null;
 
   setServerUrl: (url: string) => void;
   clearError: () => void;
   clearAlert: () => void;
+  toggleColorblindMode: () => void;
+  blockUser: (userId: string) => void;
 
   loginGuest: (displayName: string) => Promise<boolean>;
   createRoom: (preset?: ChaosPreset) => Promise<boolean>;
@@ -57,6 +130,20 @@ interface MatchStoreState {
   toggleReady: (isReady: boolean) => Promise<void>;
   updatePreset: (preset: ChaosPreset) => Promise<void>;
   startMatch: () => Promise<boolean>;
+  rematchRoom: () => Promise<boolean>;
+
+  fetchDailyCase: () => Promise<DailyCasePayload | null>;
+  submitDailyCase: (
+    caseDate: string,
+    selectedSuspectId: string,
+    elapsedSec: number
+  ) => Promise<DailyCaseResult | null>;
+  fetchProfile: () => Promise<void>;
+  reportPlayer: (
+    reportedUserId: string,
+    category: 'HARASSMENT' | 'CHEATING' | 'SPAM' | 'GRIEFING' | 'OTHER',
+    chatExcerpt?: string
+  ) => Promise<boolean>;
 
   connectSocket: () => void;
   disconnectSocket: () => void;
@@ -122,7 +209,7 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
   };
 
   return {
-    serverUrl: 'http://localhost:3001',
+    serverUrl: detectDefaultServerUrl(),
     user: null,
     token: null,
     reconnectToken: null,
@@ -138,10 +225,24 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
     myVoteTarget: null,
     medicShieldTarget: null,
     analystAudited: false,
+    colorblindMode: false,
+    blockedUserIds: [],
+    dailyStreak: 0,
+    profileSummary: null,
 
     setServerUrl: (url) => set({ serverUrl: url }),
     clearError: () => set({ errorBanner: null }),
     clearAlert: () => set({ alertBanner: null }),
+    toggleColorblindMode: () =>
+      set((state) => ({ colorblindMode: !state.colorblindMode })),
+    blockUser: (userId) =>
+      set((state) => ({
+        blockedUserIds: state.blockedUserIds.includes(userId)
+          ? state.blockedUserIds
+          : [...state.blockedUserIds, userId],
+        chatMessages: state.chatMessages.filter((m) => m.senderId !== userId),
+        whisperMessages: state.whisperMessages.filter((m) => m.senderId !== userId),
+      })),
 
     loginGuest: async (displayName) => {
       const cleaned = displayName.trim();
@@ -297,6 +398,102 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
       }
     },
 
+    rematchRoom: async () => {
+      const { token, serverUrl, lobby } = get();
+      if (!token || !lobby) return false;
+      try {
+        const res = await apiJson<{ room: PublicLobbySnapshot }>(
+          `${normalizeServerUrl(serverUrl)}/rooms/${lobby.roomCode}/rematch`,
+          'POST',
+          {},
+          token
+        );
+        set({
+          lobby: res.room,
+          snapshot: null,
+          truthTimeline: null,
+          chatMessages: [],
+          whisperMessages: [],
+          myVoteTarget: null,
+          medicShieldTarget: null,
+          analystAudited: false,
+        });
+        return true;
+      } catch (err) {
+        showError(err instanceof Error ? err.message : 'Unable to start rematch');
+        return false;
+      }
+    },
+
+    fetchDailyCase: async () => {
+      const base = normalizeServerUrl(get().serverUrl);
+      try {
+        return await apiJson<DailyCasePayload>(`${base}/api/daily-case`, 'GET');
+      } catch (err) {
+        showError(err instanceof Error ? err.message : 'Could not load Daily Case');
+        return null;
+      }
+    },
+
+    submitDailyCase: async (caseDate, selectedSuspectId, elapsedSec) => {
+      const { serverUrl, token } = get();
+      try {
+        const result = await apiJson<DailyCaseResult>(
+          `${normalizeServerUrl(serverUrl)}/api/daily-case/submit`,
+          'POST',
+          { caseDate, selectedSuspectId, elapsedSec },
+          token
+        );
+        set({ dailyStreak: result.streak });
+        return result;
+      } catch (err) {
+        showError(err instanceof Error ? err.message : 'Failed to submit Daily Case');
+        return null;
+      }
+    },
+
+    fetchProfile: async () => {
+      const { serverUrl, token } = get();
+      if (!token) return;
+      try {
+        const res = await apiJson<ProfileSummary>(
+          `${normalizeServerUrl(serverUrl)}/api/profile`,
+          'GET',
+          undefined,
+          token
+        );
+        set({ profileSummary: res, dailyStreak: res.dailyStreak });
+      } catch (err) {
+        showError(err instanceof Error ? err.message : 'Could not load profile');
+      }
+    },
+
+    reportPlayer: async (reportedUserId, category, chatExcerpt) => {
+      const { serverUrl, token, snapshot } = get();
+      if (!token) {
+        showError('Sign in to report a player.');
+        return false;
+      }
+      try {
+        await apiJson(
+          `${normalizeServerUrl(serverUrl)}/api/moderation/report`,
+          'POST',
+          {
+            reportedUserId,
+            matchId: snapshot?.matchId,
+            category,
+            chatExcerpt,
+          },
+          token
+        );
+        showAlert('Report submitted to moderation.');
+        return true;
+      } catch (err) {
+        showError(err instanceof Error ? err.message : 'Failed to submit report');
+        return false;
+      }
+    },
+
     connectSocket: () => {
       const { serverUrl, token, reconnectToken } = get();
       if (!token && !reconnectToken) return;
@@ -336,7 +533,22 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
       });
 
       socket.on('lobby:updated', (lobby) => {
-        set({ lobby });
+        // When host triggers Rematch, smoothly reset all connected players back to Lobby state
+        const hadMatch = get().snapshot !== null;
+        if (hadMatch && lobby.status === 'LOBBY' && lobby.matchId === null) {
+          set({
+            lobby,
+            snapshot: null,
+            truthTimeline: null,
+            chatMessages: [],
+            whisperMessages: [],
+            myVoteTarget: null,
+            medicShieldTarget: null,
+            analystAudited: false,
+          });
+        } else {
+          set({ lobby });
+        }
       });
 
       socket.on('match:snapshot', (snapshot) => {
@@ -361,6 +573,7 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
       });
 
       socket.on('chat:broadcast', (msg) => {
+        if (get().blockedUserIds.includes(msg.senderId)) return;
         set((state) => ({
           chatMessages: [
             ...state.chatMessages.slice(-99),
@@ -375,6 +588,7 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
       });
 
       socket.on('chat:whisper_received', (msg) => {
+        if (get().blockedUserIds.includes(msg.fromPlayerId)) return;
         set((state) => ({
           whisperMessages: [
             ...state.whisperMessages.slice(-99),

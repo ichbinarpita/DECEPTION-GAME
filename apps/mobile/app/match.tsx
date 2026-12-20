@@ -15,6 +15,8 @@ import { COLORS, ROLE_INFO, clueBadgeStyle, formatCountdown } from '../src/theme
 export default function MatchScreen() {
   const router = useRouter();
   const {
+    user,
+    lobby,
     snapshot,
     truthTimeline,
     chatMessages,
@@ -25,6 +27,7 @@ export default function MatchScreen() {
     myVoteTarget,
     medicShieldTarget,
     analystAudited,
+    colorblindMode,
     clearError,
     clearAlert,
     moveToRoom,
@@ -39,6 +42,9 @@ export default function MatchScreen() {
     sendChat,
     sendWhisper,
     castVote,
+    rematchRoom,
+    blockUser,
+    reportPlayer,
     leaveToHome,
   } = useMatchStore();
 
@@ -52,6 +58,13 @@ export default function MatchScreen() {
     const id = setInterval(() => setNowMs(Date.now()), 250);
     return () => clearInterval(id);
   }, []);
+
+  // Auto-navigate all connected players back to Lobby when host triggers 1-Tap Rematch
+  useEffect(() => {
+    if (!snapshot && lobby && lobby.status === 'LOBBY') {
+      router.replace('/lobby');
+    }
+  }, [snapshot, lobby, router]);
 
   if (!snapshot) {
     return (
@@ -129,6 +142,7 @@ export default function MatchScreen() {
           {snapshot.phase === 'MISSION' && (
             <FacilityMap
               snapshot={snapshot}
+              colorblindMode={colorblindMode}
               onMove={moveToRoom}
               onOpenMission={(missionId, room) => setActiveMission({ missionId, room })}
               onSabotage={triggerSabotage}
@@ -148,7 +162,7 @@ export default function MatchScreen() {
                 </Text>
               </View>
               {snapshot.myState.privateClues.map((clue) => {
-                const badge = clueBadgeStyle(clue.visibleType);
+                const badge = clueBadgeStyle(clue.visibleType, colorblindMode);
                 return (
                   <View key={clue.clueId} style={styles.evidenceCard}>
                     <View style={[styles.badge, { backgroundColor: badge.bg }]}>
@@ -169,12 +183,17 @@ export default function MatchScreen() {
               chatMessages={chatMessages}
               whisperMessages={whisperMessages}
               analystAudited={analystAudited}
+              colorblindMode={colorblindMode}
               onShareClue={shareClue}
               onForgeClue={forgeClue}
               onReactToClue={reactToClue}
               onAnalystAudit={analystAudit}
               onSendChat={sendChat}
               onSendWhisper={sendWhisper}
+              onBlockUser={blockUser}
+              onReportPlayer={(reportedUserId, category, chatExcerpt) => {
+                void reportPlayer(reportedUserId, category, chatExcerpt);
+              }}
             />
           )}
 
@@ -192,6 +211,10 @@ export default function MatchScreen() {
             <EndMatchScreen
               snapshot={snapshot}
               timeline={truthTimeline}
+              isHost={Boolean(user && lobby && lobby.hostUserId === user.id)}
+              onRematch={() => {
+                void rematchRoom();
+              }}
               onReturnHome={() => {
                 leaveToHome();
                 router.replace('/');

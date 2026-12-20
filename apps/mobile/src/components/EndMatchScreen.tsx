@@ -2,16 +2,21 @@ import React from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { ClientMatchSnapshot, TruthTimelinePayload } from '@deception/shared';
 import { COLORS, ROLE_INFO } from '../theme';
+import { TruthTimeline } from './TruthTimeline';
 
 interface EndMatchScreenProps {
   snapshot: ClientMatchSnapshot;
   timeline: TruthTimelinePayload | null;
+  isHost: boolean;
+  onRematch: () => void;
   onReturnHome: () => void;
 }
 
 export function EndMatchScreen({
   snapshot,
   timeline,
+  isHost,
+  onRematch,
   onReturnHome,
 }: EndMatchScreenProps) {
   const playerName = (pid: string) =>
@@ -35,6 +40,19 @@ export function EndMatchScreen({
           {timeline?.winReason.replace(/_/g, ' ') ?? ''}
         </Text>
       </View>
+
+      {/* 1-Tap Rematch Action */}
+      {isHost ? (
+        <Pressable style={styles.rematchBtn} onPress={onRematch}>
+          <Text style={styles.rematchBtnText}>↻ 1-Tap Rematch (Keep Same Room)</Text>
+        </Pressable>
+      ) : (
+        <View style={styles.waitingBox}>
+          <Text style={styles.waitingText}>
+            Waiting for host to trigger Rematch...
+          </Text>
+        </View>
+      )}
 
       {timeline && (
         <>
@@ -69,31 +87,12 @@ export function EndMatchScreen({
             )}
           </View>
 
-          <View style={styles.card}>
-            <Text style={styles.cardTitle}>
-              Exposed Forgeries ({timeline.forgeriesExposed.length})
-            </Text>
-            {timeline.forgeriesExposed.length === 0 ? (
-              <Text style={styles.empty}>Zero clues were altered this match.</Text>
-            ) : (
-              timeline.forgeriesExposed.map((f) => (
-                <View key={f.clueId} style={styles.forgeryBox}>
-                  <Text style={styles.forgeryBy}>
-                    Forged by {playerName(f.forgedBy)}
-                  </Text>
-                  <Text style={styles.forgeryDiff}>
-                    Fake: <Text style={{ color: COLORS.crimson }}>{f.fakeValue}</Text>  →  True:{' '}
-                    <Text style={{ color: COLORS.emerald }}>{f.actualValue}</Text>
-                  </Text>
-                </View>
-              ))
-            )}
-          </View>
+          <TruthTimeline snapshot={snapshot} timeline={timeline} />
         </>
       )}
 
       <Pressable style={styles.homeBtn} onPress={onReturnHome}>
-        <Text style={styles.homeBtnText}>Return to Home Hub</Text>
+        <Text style={styles.homeBtnText}>Leave to Home Hub</Text>
       </Pressable>
     </ScrollView>
   );
@@ -105,13 +104,29 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.glassStrong,
     borderWidth: 2,
     borderRadius: 18,
-    padding: 20,
+    padding: 18,
     alignItems: 'center',
     gap: 6,
   },
   kicker: { color: COLORS.textMuted, fontSize: 10, fontWeight: '800', letterSpacing: 1.5 },
   winTitle: { fontSize: 28, fontWeight: '900' },
   winReason: { color: COLORS.textMuted, fontSize: 12, fontWeight: '700' },
+  rematchBtn: {
+    backgroundColor: COLORS.emerald,
+    borderRadius: 12,
+    paddingVertical: 14,
+    alignItems: 'center',
+  },
+  rematchBtnText: { color: '#060A13', fontWeight: '900', fontSize: 14 },
+  waitingBox: {
+    borderWidth: 1,
+    borderColor: COLORS.glassBorder,
+    backgroundColor: COLORS.glass,
+    borderRadius: 12,
+    paddingVertical: 11,
+    alignItems: 'center',
+  },
+  waitingText: { color: COLORS.textMuted, fontSize: 12, fontWeight: '700' },
   card: {
     backgroundColor: COLORS.glass,
     borderWidth: 1,
@@ -138,20 +153,14 @@ const styles = StyleSheet.create({
   },
   awardTitle: { color: COLORS.amber, fontWeight: '800', fontSize: 12 },
   awardReason: { color: COLORS.textMuted, fontSize: 11 },
-  forgeryBox: {
-    backgroundColor: COLORS.crimsonBg,
-    borderRadius: 10,
-    padding: 10,
-    gap: 2,
-  },
-  forgeryBy: { color: COLORS.crimson, fontWeight: '800', fontSize: 12 },
-  forgeryDiff: { color: COLORS.text, fontSize: 12 },
   empty: { color: COLORS.textDim, fontSize: 12 },
   homeBtn: {
-    backgroundColor: COLORS.cyan,
+    borderWidth: 1,
+    borderColor: COLORS.glassBorder,
+    backgroundColor: COLORS.glass,
     borderRadius: 12,
-    paddingVertical: 14,
+    paddingVertical: 12,
     alignItems: 'center',
   },
-  homeBtnText: { color: '#060A13', fontWeight: '900', fontSize: 14 },
+  homeBtnText: { color: COLORS.textMuted, fontWeight: '800', fontSize: 13 },
 });

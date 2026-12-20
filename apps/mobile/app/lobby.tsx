@@ -1,7 +1,8 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { ReportModal } from '../src/components/ReportModal';
 import { useMatchStore } from '../src/store/matchStore';
 import { CHAOS_PRESETS, COLORS } from '../src/theme';
 
@@ -18,7 +19,13 @@ export default function LobbyScreen() {
     updatePreset,
     startMatch,
     leaveToHome,
+    blockUser,
+    reportPlayer,
   } = useMatchStore();
+  const [reportTarget, setReportTarget] = useState<{
+    userId: string;
+    name: string;
+  } | null>(null);
 
   useEffect(() => {
     if (snapshot) {
@@ -99,17 +106,30 @@ export default function LobbyScreen() {
                   {p.displayName} {p.isHost ? '★' : ''}
                 </Text>
               </View>
-              <Text
-                style={[
-                  styles.readyBadge,
-                  {
-                    color: p.isReady ? COLORS.emerald : COLORS.amber,
-                    backgroundColor: p.isReady ? COLORS.emeraldBg : COLORS.amberBg,
-                  },
-                ]}
-              >
-                {p.isReady ? 'READY' : 'WAITING'}
-              </Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                {p.userId !== user.id && (
+                  <Pressable
+                    onPress={() =>
+                      setReportTarget({ userId: p.userId, name: p.displayName })
+                    }
+                  >
+                    <Text style={{ color: COLORS.textDim, fontSize: 11, fontWeight: '700' }}>
+                      ⋯
+                    </Text>
+                  </Pressable>
+                )}
+                <Text
+                  style={[
+                    styles.readyBadge,
+                    {
+                      color: p.isReady ? COLORS.emerald : COLORS.amber,
+                      backgroundColor: p.isReady ? COLORS.emeraldBg : COLORS.amberBg,
+                    },
+                  ]}
+                >
+                  {p.isReady ? 'READY' : 'WAITING'}
+                </Text>
+              </View>
             </View>
           ))}
         </View>
@@ -181,6 +201,17 @@ export default function LobbyScreen() {
             </Text>
           </Pressable>
         )}
+        <ReportModal
+          visible={reportTarget !== null}
+          targetName={reportTarget?.name ?? 'Player'}
+          onClose={() => setReportTarget(null)}
+          onBlock={() => {
+            if (reportTarget) blockUser(reportTarget.userId);
+          }}
+          onReport={(category) => {
+            if (reportTarget) void reportPlayer(reportTarget.userId, category);
+          }}
+        />
       </ScrollView>
     </SafeAreaView>
   );

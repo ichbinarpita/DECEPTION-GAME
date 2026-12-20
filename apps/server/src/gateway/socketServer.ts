@@ -17,6 +17,7 @@ import {
   verifyReconnectToken,
 } from '../auth/jwt.js';
 import { createEventStore, type EventStore } from '../db/EventStore.js';
+import { generateDailyCase, getTodayUtcDate } from '../daily/DailyCaseService.js';
 import type { EngineDomainEvent } from '../engine/index.js';
 import {
   RoomService,
@@ -40,6 +41,19 @@ const ReadySchema = z.object({
 
 const PresetUpdateSchema = z.object({
   preset: ChaosPresetSchema,
+});
+
+const DailyCaseSubmitSchema = z.object({
+  caseDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  selectedSuspectId: z.string().min(1).max(64),
+  elapsedSec: z.number().finite().min(0).max(300),
+});
+
+const ModerationReportSchema = z.object({
+  reportedUserId: z.string().min(1).max(128),
+  matchId: z.string().min(1).max(128).optional(),
+  category: z.enum(['HARASSMENT', 'CHEATING', 'SPAM', 'GRIEFING', 'OTHER']),
+  chatExcerpt: z.string().max(400).optional(),
 });
 
 interface SocketSessionData {
@@ -335,6 +349,94 @@ export async function createDeceptionServer(
     } catch (err) {
       sendRoomError(res, err);
     }
+  });
+
+  app.post('/rooms/:code/rematch', async (req, res) => {
+    const auth = requireGuestAuth(req, res);
+    if (!auth) return;
+    try {
+      const room = await roomService.rematchRoom(String(req.params.code), auth.userId);
+      emitLobbyUpdate(room);
+      res.json({ room: roomService.toPublicLobby(room) });
+    } catch (err) {
+      sendRoomError(res, err);
+    }
+  });
+
+  // --- Daily 60-Second Solo Deduction Case ---
+  app.get('/api/daily-case', async (req, res) => {
+    const dateParam =
+      typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
+        ? req.query.date
+        : getTodayUtcDate();
+    const { publicCase } = generateDailyCase(dateParam);
+    const stats = await eventStore.getDailyStats(dateParam);
+    res.json({ ...publicCase, stats });
+  });
+
+  app.post('/api/daily-case/submit', async (req, res) => {
+    const parsed = DailyCaseSubmitSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
+      return;
+    }
+    const caseDate = parsed.data.caseDate ?? getTodayUtcDate();
+    const { solution } = generateDailyCase(caseDate);
+    const timedOut = parsed.data.elapsedSec > 60;
+    const correct = !timedOut && parsed.data.selectedSuspectId === solution.saboteurId;
+
+    // Optional Bearer userId for streak tracking
+    let userId = 'anonymous_daily';
+    const token = extractBearerToken(req);
+    if (token) {
+      try {
+        userId = verifyGuestToken(token, jwtSecret).sub;
+      } catch {
+        // Allow anonymous daily play even if token expired
+      }
+    }
+
+    const { stats, streak } = await eventStore.recordDailyAttempt(caseDate, userId, correct);
+    res.json({
+      correct,
+      timedOut,
+      saboteurId: solution.saboteurId,
+      saboteurName: solution.saboteurName,
+      contradictionLogIds: solution.contradictionLogIds,
+      explanation: solution.explanation,
+      streak,
+      stats,
+    });
+  });
+
+  // --- Profile & Stats ---
+  app.get('/api/profile', async (req, res) => {
+    const auth = requireGuestAuth(req, res);
+    if (!auth) return;
+    const summary = await eventStore.getUserProfileSummary(auth.userId);
+    res.json({
+      user: auth,
+      ...summary,
+    });
+  });
+
+  // --- Trust & Safety Moderation Reports ---
+  app.post('/api/moderation/report', async (req, res) => {
+    const auth = requireGuestAuth(req, res);
+    if (!auth) return;
+    const parsed = ModerationReportSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
+      return;
+    }
+    const saved = await eventStore.createModerationReport({
+      reporterId: auth.userId,
+      reportedUserId: parsed.data.reportedUserId,
+      matchId: parsed.data.matchId,
+      category: parsed.data.category,
+      chatExcerpt: parsed.data.chatExcerpt,
+    });
+    res.status(201).json({ reportId: saved.id, status: saved.status });
   });
 
   // --- Socket.IO Auth Handshake ---
