@@ -719,6 +719,22 @@ export class LiveBotManager {
           nextActionId(bot, 'contra')
         );
         events.push(...rRes.events);
+
+        // Sprint 10B: If the matching anchor is also pinned, draw a Red String link!
+        const pinnedAnchor = snap.pinnedClues.find(
+          (other) =>
+            other.clueId !== pinned.clueId && cluesContradict(other, pinned)
+        );
+        if (pinnedAnchor) {
+          const linkRes = engine.linkClues(
+            bot.botId,
+            pinnedAnchor.clueId,
+            pinned.clueId,
+            'CONTRADICTS',
+            nextActionId(bot, 'link')
+          );
+          events.push(...linkRes.events);
+        }
         if (!postedTacticalChat) {
           postedTacticalChat = true;
           const cRes = engine.sendChatMessage(

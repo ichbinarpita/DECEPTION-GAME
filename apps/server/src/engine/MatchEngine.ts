@@ -17,6 +17,7 @@ import {
   type ChaosPreset,
   type ClientMatchSnapshot,
   type ClueCard,
+  type ClueLink,
   type ClueReaction,
   type DataShard3D,
   type GroundTruthEvent,
@@ -26,6 +27,7 @@ import {
   type RoomId,
   type SabotageKind,
   type ServerClueRecord,
+  type TechDoorLogEntry,
   type TruthTimelinePayload,
 } from '@deception/shared';
 import { EvidenceEngine } from './EvidenceEngine.js';
@@ -52,6 +54,7 @@ export interface MatchEngineOptions {
   seed?: number;
   preset?: ChaosPreset;
   mapId?: MapId;
+  wildcardsEnabled?: boolean;
   startTimeMs?: number;
   config?: Partial<BalanceConfig>;
   /** Optional explicit role map for deterministic unit testing. */
@@ -105,7 +108,8 @@ export class MatchEngine {
     this.evidenceEngine = new EvidenceEngine(this.rng, this.config);
 
     const startTimeMs = options.startTimeMs ?? 0;
-    const allocation = getRoleAllocation(options.players.length);
+    const wildcardsEnabled = options.wildcardsEnabled ?? false;
+    const allocation = getRoleAllocation(options.players.length, wildcardsEnabled);
     const shuffledRoles = this.rng.shuffle(allocation.roles);
 
     const players = new Map<string, ServerPlayerState>();
@@ -129,6 +133,8 @@ export class MatchEngine {
         displayName: p.displayName,
         avatarId: p.avatarId ?? AVATAR_IDS[idx % AVATAR_IDS.length]!,
         avatarColor: p.avatarColor ?? AVATAR_COLORS[idx % AVATAR_COLORS.length]!,
+        headgear: p.headgear ?? 'NONE',
+        visorTint: p.visorTint ?? 'CYAN',
         role,
         team,
         isConnected: true,
@@ -164,6 +170,7 @@ export class MatchEngine {
       seed,
       preset,
       mapId: options.mapId ?? 'LAST_FACILITY',
+      wildcardsEnabled,
       round: 0,
       maxRounds: 3,
       phase: 'LOBBY',
@@ -188,6 +195,8 @@ export class MatchEngine {
       serverClues: new Map(),
       privateClueIdsByPlayer,
       pinnedClueIds: [],
+      clueLinks: [],
+      scapegoatContainedWinnerId: null,
       votesByRound: new Map(),
       lastVoteResolution: null,
       voteResolutions: [],
@@ -416,6 +425,12 @@ export class MatchEngine {
       return true;
     }
 
+    // Neutral Scapegoat solo win if voted into Containment during Voting
+    if (isEndOfResolution && this.state.scapegoatContainedWinnerId) {
+      this.endMatch('NEUTRAL', 'SCAPEGOAT_CONTAINED', events);
+      return true;
+    }
+
     if (activeSaboteurs === 0) {
       this.endMatch('CREW', 'ALL_SABOTEURS_CONTAINED', events);
       return true;
@@ -518,6 +533,9 @@ export class MatchEngine {
       const target = this.state.players.get(topPlayerId)!;
       target.isContained = true;
       target.diagnosticPingAvailable = true;
+      if (target.role === 'SCAPEGOAT') {
+        this.state.scapegoatContainedWinnerId = target.playerId;
+      }
       this.recordGroundTruth('CONTAINED', topPlayerId, target.currentRoom, undefined, {
         round: this.state.round,
         votes: topPlayerVotes,
@@ -846,6 +864,8 @@ export class MatchEngine {
         roomId: p.currentRoom,
         avatarColor: p.avatarColor,
         avatar: p.avatarId,
+        headgear: p.headgear,
+        visorTint: p.visorTint,
         isContained: p.isContained,
       });
     }
@@ -1339,6 +1359,130 @@ export class MatchEngine {
         }),
       ],
     };
+  }
+
+  /**
+   * Sprint 10B: TECHNICIAN specialist inspects the last 3 real D1–D8 sensor door crossings.
+   * Strictly forbidden for all other roles and never exposes hidden roles.
+   */
+  public getTechDoorLogs(
+    playerId: string,
+    clientActionId: string
+  ): EngineCommandResult & { logs?: TechDoorLogEntry[] } {
+    if (this.checkAndMarkActionId(clientActionId)) {
+      return { ok: true, duplicate: true, events: [] };
+    }
+    const player = this.state.players.get(playerId);
+    if (!player) return this.fail('UNKNOWN_PLAYER', 'Player not found');
+    if (player.role !== 'TECHNICIAN') {
+      return this.fail('FORBIDDEN', 'Only the Technician can access private door logs');
+    }
+    if (player.isContained) {
+      return this.fail('CONTAINED', 'Contained players cannot access the Control desk');
+    }
+    if (this.state.phase !== 'MISSION') {
+      return this.fail('WRONG_PHASE', 'Door logs are only accessible during MISSION');
+    }
+
+    const transits = this.state.groundTruthLog
+      .filter((ev) => ev.type === 'TRANSIT' && ev.doorId && ev.roomId)
+      .slice(-3)
+      .reverse();
+
+    const logs: TechDoorLogEntry[] = transits.map((ev) => {
+      const sec = Math.max(0, Math.floor((ev.timestampMs - this.state.startedAtMs) / 1000));
+      const mm = String(Math.floor(sec / 60)).padStart(2, '0');
+      const ss = String(sec % 60).padStart(2, '0');
+      const actor = this.state.players.get(ev.actorId);
+      return {
+        doorId: ev.doorId!,
+        roomId: ev.roomId!,
+        timeWindow: `${mm}:${ss}`,
+        actorName: actor?.displayName ?? 'Unknown',
+      };
+    });
+
+    this.bumpSeq();
+    return { ok: true, logs, events: [] };
+  }
+
+  /**
+   * Sprint 10B: Visual "Red String" Contradiction / Corroboration link between 2 pinned clues.
+   */
+  public linkClues(
+    playerId: string,
+    clueAId: string,
+    clueBId: string,
+    label: 'CONTRADICTS' | 'CORROBORATES',
+    clientActionId: string
+  ): EngineCommandResult & { links?: ClueLink[] } {
+    if (this.checkAndMarkActionId(clientActionId)) {
+      return { ok: true, duplicate: true, events: [] };
+    }
+    if (this.state.phase !== 'DISCUSSION') {
+      return this.fail('WRONG_PHASE', 'Red string links are only allowed during DISCUSSION');
+    }
+    const player = this.state.players.get(playerId);
+    if (!player) return this.fail('UNKNOWN_PLAYER', 'Player not found');
+    if (player.isContained) {
+      return this.fail('CONTAINED', 'Contained players cannot link clues');
+    }
+    if (clueAId === clueBId) {
+      return this.fail('INVALID_LINK', 'Select two different pinned clues');
+    }
+    if (
+      !this.state.pinnedClueIds.includes(clueAId) ||
+      !this.state.pinnedClueIds.includes(clueBId)
+    ) {
+      return this.fail('CLUE_NOT_PINNED', 'Both clues must be pinned on the board');
+    }
+
+    const exists = this.state.clueLinks.some(
+      (l) =>
+        (l.clueAId === clueAId && l.clueBId === clueBId) ||
+        (l.clueAId === clueBId && l.clueBId === clueAId)
+    );
+    if (!exists) {
+      const link: ClueLink = {
+        linkId: `lnk_${this.state.clueLinks.length + 1}_${this.state.seq}`,
+        clueAId,
+        clueBId,
+        label,
+        createdBy: playerId,
+        createdAtMs: this.state.nowMs,
+      };
+      this.state.clueLinks.push(link);
+      if (this.state.clueLinks.length > 16) {
+        this.state.clueLinks.shift();
+      }
+      // If Whistleblower links an actually altered clue as CONTRADICTS, count exposure!
+      if (player.role === 'WHISTLEBLOWER' && label === 'CONTRADICTS') {
+        const cA = this.state.serverClues.get(clueAId);
+        const cB = this.state.serverClues.get(clueBId);
+        if (cA?.trueType === 'ALTERED' || cB?.trueType === 'ALTERED') {
+          player.exposedForgeriesCount += 1;
+        }
+      }
+      this.bumpSeq();
+      return {
+        ok: true,
+        links: this.state.clueLinks.map((l) => ({ ...l })),
+        events: [
+          this.makeDomainEvent('CLUE_LINKED', `${player.displayName} linked 2 clues (${label})`, {
+            linkId: link.linkId,
+            clueAId,
+            clueBId,
+            label,
+          }),
+        ],
+      };
+    }
+
+    return { ok: true, links: this.state.clueLinks.map((l) => ({ ...l })), events: [] };
+  }
+
+  public getClueLinks(): ClueLink[] {
+    return this.state.clueLinks.map((l) => ({ ...l }));
   }
 
   public diagnosticPing(

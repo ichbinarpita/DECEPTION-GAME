@@ -1,7 +1,9 @@
 import type {
   AvatarId,
   ChaosPreset,
+  ClueLink,
   ClueReaction,
+  CosmeticHeadgearId,
   DataShard3D,
   GroundTruthEvent,
   MapId,
@@ -11,6 +13,7 @@ import type {
   SabotageKind,
   ServerClueRecord,
   Team,
+  VisorTintId,
 } from '@deception/shared';
 
 export interface PlayerLobbyInput {
@@ -18,6 +21,8 @@ export interface PlayerLobbyInput {
   displayName: string;
   avatarId?: AvatarId;
   avatarColor?: string;
+  headgear?: CosmeticHeadgearId;
+  visorTint?: VisorTintId;
 }
 
 export interface ServerPlayerState {
@@ -25,6 +30,8 @@ export interface ServerPlayerState {
   displayName: string;
   avatarId: AvatarId;
   avatarColor: string;
+  headgear: CosmeticHeadgearId;
+  visorTint: VisorTintId;
   role: RoleId;
   team: Team;
   isConnected: boolean;
@@ -148,6 +155,7 @@ export interface ServerMatchState {
   seed: number;
   preset: ChaosPreset;
   mapId: MapId;
+  wildcardsEnabled: boolean;
   round: number;
   maxRounds: number;
   phase: Phase;
@@ -168,6 +176,8 @@ export interface ServerMatchState {
   serverClues: Map<string, ServerClueRecord>;
   privateClueIdsByPlayer: Map<string, string[]>;
   pinnedClueIds: string[];
+  clueLinks: ClueLink[];
+  scapegoatContainedWinnerId: string | null;
   votesByRound: Map<number, Map<string, string | 'SKIP'>>;
   lastVoteResolution: VoteResolutionSummary | null;
   voteResolutions: VoteResolutionSummary[];
@@ -207,6 +217,7 @@ export interface EngineDomainEvent {
     | 'CLUE_FORGED'
     | 'CLUE_REACTED'
     | 'CLUE_AUDITED'
+    | 'CLUE_LINKED'
     | 'MEDIC_SHIELD_SET'
     | 'PUBLIC_ALERT'
     | 'VOTE_CAST'
@@ -235,52 +246,74 @@ export interface RoleAllocation {
   missionsTarget: number;
 }
 
-export function getRoleAllocation(playerCount: number): RoleAllocation {
+export function getRoleAllocation(
+  playerCount: number,
+  wildcardsEnabled = false
+): RoleAllocation {
   if (playerCount < 4 || playerCount > 8) {
     throw new Error(`DECEPTION requires 4-8 players (received ${playerCount})`);
   }
   switch (playerCount) {
     case 4:
       return {
-        roles: ['SABOTEUR', 'ENGINEER', 'INVESTIGATOR', 'SECURITY'],
+        roles: wildcardsEnabled
+          ? ['SABOTEUR', 'TECHNICIAN', 'INVESTIGATOR', 'SCAPEGOAT']
+          : ['SABOTEUR', 'ENGINEER', 'INVESTIGATOR', 'SECURITY'],
         missionsTarget: 7,
       };
     case 5:
       return {
-        roles: ['SABOTEUR', 'ENGINEER', 'INVESTIGATOR', 'SECURITY', 'MEDIC'],
+        roles: wildcardsEnabled
+          ? ['SABOTEUR', 'TECHNICIAN', 'INVESTIGATOR', 'WHISTLEBLOWER', 'MEDIC']
+          : ['SABOTEUR', 'ENGINEER', 'INVESTIGATOR', 'SECURITY', 'MEDIC'],
         missionsTarget: 7,
       };
     case 6:
       return {
-        roles: ['SABOTEUR', 'SABOTEUR', 'ENGINEER', 'INVESTIGATOR', 'SECURITY', 'MEDIC'],
+        roles: wildcardsEnabled
+          ? ['SABOTEUR', 'SABOTEUR', 'TECHNICIAN', 'INVESTIGATOR', 'WHISTLEBLOWER', 'SCAPEGOAT']
+          : ['SABOTEUR', 'SABOTEUR', 'ENGINEER', 'INVESTIGATOR', 'SECURITY', 'MEDIC'],
         missionsTarget: 9,
       };
     case 7:
       return {
-        roles: [
-          'SABOTEUR',
-          'SABOTEUR',
-          'ENGINEER',
-          'INVESTIGATOR',
-          'SECURITY',
-          'MEDIC',
-          'ANALYST',
-        ],
+        roles: wildcardsEnabled
+          ? ['SABOTEUR', 'SABOTEUR', 'TECHNICIAN', 'INVESTIGATOR', 'WHISTLEBLOWER', 'MEDIC', 'ANALYST']
+          : [
+              'SABOTEUR',
+              'SABOTEUR',
+              'ENGINEER',
+              'INVESTIGATOR',
+              'SECURITY',
+              'MEDIC',
+              'ANALYST',
+            ],
         missionsTarget: 10,
       };
     case 8:
     default:
       return {
-        roles: [
-          'SABOTEUR',
-          'SABOTEUR',
-          'WHISTLEBLOWER',
-          'ENGINEER',
-          'INVESTIGATOR',
-          'SECURITY',
-          'MEDIC',
-          'ANALYST',
-        ],
+        roles: wildcardsEnabled
+          ? [
+              'SABOTEUR',
+              'SABOTEUR',
+              'WHISTLEBLOWER',
+              'SCAPEGOAT',
+              'TECHNICIAN',
+              'INVESTIGATOR',
+              'MEDIC',
+              'ANALYST',
+            ]
+          : [
+              'SABOTEUR',
+              'SABOTEUR',
+              'WHISTLEBLOWER',
+              'ENGINEER',
+              'INVESTIGATOR',
+              'SECURITY',
+              'MEDIC',
+              'ANALYST',
+            ],
         missionsTarget: 11,
       };
   }

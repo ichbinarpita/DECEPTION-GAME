@@ -9,13 +9,16 @@ import {
   MISSION_TERMINALS_3D,
   ROOM_LAYOUTS_3D,
   VENT_LOCATIONS_3D,
+  VISOR_TINT_COLORS,
   findNearbyShard3D,
   findNearbyTerminal3D,
   findNearbyVent3D,
   isNearCctvConsole3D,
   isNearEmergencyButton3D,
+  isNearTechDesk3D,
   resolveSlidePosition3D,
   type ArenaPlayerPosition,
+  type CosmeticHeadgearId,
   type DataShard3D,
   type DoorId,
   type FloorRect,
@@ -23,6 +26,7 @@ import {
   type MissionTerminal3D,
   type RoomId,
   type VentLocation3D,
+  type VisorTintId,
 } from '@deception/shared';
 import { createProceduralTextures, type ProceduralTexturePack } from './proceduralTextures';
 
@@ -60,6 +64,8 @@ interface AgentRig {
   rightLeg: THREE.Mesh;
   torsoMat: THREE.MeshStandardMaterial;
   visorMat: THREE.MeshStandardMaterial;
+  headgearGroup: THREE.Group;
+  currentHeadgear: CosmeticHeadgearId;
   displayName: string;
   colorHex: string;
   targetX: number;
@@ -102,7 +108,107 @@ interface TerminalVisual {
   baseColor: string;
 }
 
-function createAgentRig(colorHex: string, displayName: string): AgentRig {
+function attachHeadgear(group: THREE.Group, headgear: CosmeticHeadgearId, accentHex: string): void {
+  while (group.children.length > 0) {
+    const child = group.children.pop()!;
+    if (child instanceof THREE.Mesh) {
+      child.geometry.dispose();
+      const mats = Array.isArray(child.material) ? child.material : [child.material];
+      for (const m of mats) m.dispose();
+    }
+  }
+  if (headgear === 'NONE') return;
+
+  if (headgear === 'FEDORA') {
+    const brim = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.62, 0.62, 0.06, 16),
+      new THREE.MeshStandardMaterial({ color: '#1E293B', roughness: 0.7 })
+    );
+    brim.position.y = 1.62;
+    const crown = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.32, 0.38, 0.32, 16),
+      new THREE.MeshStandardMaterial({ color: '#0F172A', roughness: 0.65 })
+    );
+    crown.position.y = 1.79;
+    const band = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.37, 0.38, 0.07, 16),
+      new THREE.MeshStandardMaterial({ color: '#F59E0B', emissive: '#D97706', emissiveIntensity: 0.4 })
+    );
+    band.position.y = 1.68;
+    group.add(brim, crown, band);
+  } else if (headgear === 'HEADSET') {
+    const band = new THREE.Mesh(
+      new THREE.TorusGeometry(0.45, 0.045, 8, 16, Math.PI),
+      new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.8 })
+    );
+    band.position.y = 1.25;
+    const earL = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.14, 0.14, 0.09, 10),
+      new THREE.MeshStandardMaterial({ color: '#22D3EE', emissive: '#22D3EE', emissiveIntensity: 0.75 })
+    );
+    earL.rotation.z = Math.PI / 2;
+    earL.position.set(-0.46, 1.24, 0.04);
+    const earR = earL.clone();
+    earR.position.x = 0.46;
+    const mic = new THREE.Mesh(
+      new THREE.BoxGeometry(0.05, 0.05, 0.32),
+      new THREE.MeshStandardMaterial({ color: '#22D3EE', emissive: '#22D3EE', emissiveIntensity: 0.8 })
+    );
+    mic.position.set(0.38, 1.04, 0.32);
+    group.add(band, earL, earR, mic);
+  } else if (headgear === 'CROWN') {
+    const goldMat = new THREE.MeshStandardMaterial({
+      color: '#FACC15',
+      emissive: '#CA8A04',
+      emissiveIntensity: 0.55,
+      metalness: 0.9,
+      roughness: 0.18,
+    });
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.34, 0.18, 8), goldMat);
+    base.position.y = 1.66;
+    group.add(base);
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2;
+      const spike = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.24, 6), goldMat);
+      spike.position.set(Math.cos(a) * 0.28, 1.84, Math.sin(a) * 0.28);
+      group.add(spike);
+    }
+  } else if (headgear === 'HORNS') {
+    const hornMat = new THREE.MeshStandardMaterial({
+      color: '#F43F5E',
+      emissive: '#F43F5E',
+      emissiveIntensity: 0.8,
+      metalness: 0.5,
+    });
+    const hL = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.42, 8), hornMat);
+    hL.position.set(-0.26, 1.72, 0.02);
+    hL.rotation.z = 0.35;
+    const hR = hL.clone();
+    hR.position.x = 0.26;
+    hR.rotation.z = -0.35;
+    group.add(hL, hR);
+  } else if (headgear === 'HOLO_CAPE') {
+    const cape = new THREE.Mesh(
+      new THREE.BoxGeometry(0.86, 0.95, 0.08),
+      new THREE.MeshBasicMaterial({
+        color: accentHex,
+        transparent: true,
+        opacity: 0.42,
+        side: THREE.DoubleSide,
+      })
+    );
+    cape.position.set(0, 0.84, -0.58);
+    cape.rotation.x = 0.24;
+    group.add(cape);
+  }
+}
+
+function createAgentRig(
+  colorHex: string,
+  displayName: string,
+  headgear: CosmeticHeadgearId = 'NONE',
+  visorTint: VisorTintId = 'CYAN'
+): AgentRig {
   const root = new THREE.Group();
   const bodyGroup = new THREE.Group();
   root.add(bodyGroup);
@@ -115,13 +221,18 @@ function createAgentRig(colorHex: string, displayName: string): AgentRig {
     emissiveIntensity: 0.12,
   });
 
+  const tintHex = VISOR_TINT_COLORS[visorTint] ?? '#22D3EE';
   const visorMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#7DD3FC'),
+    color: new THREE.Color(tintHex),
     roughness: 0.08,
     metalness: 0.85,
-    emissive: new THREE.Color('#22D3EE'),
-    emissiveIntensity: 0.45,
+    emissive: new THREE.Color(tintHex),
+    emissiveIntensity: 0.55,
   });
+
+  const headgearGroup = new THREE.Group();
+  bodyGroup.add(headgearGroup);
+  attachHeadgear(headgearGroup, headgear, colorHex);
 
   const packMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color(colorHex).multiplyScalar(0.75),
@@ -171,6 +282,8 @@ function createAgentRig(colorHex: string, displayName: string): AgentRig {
     rightLeg,
     torsoMat,
     visorMat,
+    headgearGroup,
+    currentHeadgear: headgear,
     displayName,
     colorHex,
     targetX: 0,
@@ -320,7 +433,9 @@ export class FacilityScene3D {
     initialRoom: RoomId,
     aspect = 9 / 14,
     localDisplayName = 'You',
-    mapId: MapId = 'LAST_FACILITY'
+    mapId: MapId = 'LAST_FACILITY',
+    localHeadgear: CosmeticHeadgearId = 'NONE',
+    localVisorTint: VisorTintId = 'CYAN'
   ) {
     this.localPlayerId = localPlayerId;
     this.mapId = mapId;
@@ -395,8 +510,8 @@ export class FacilityScene3D {
     this.buildEnvironment();
     this.buildParticlePools();
 
-    // Spawn local player Among-Us-style rig
-    const localRig = createAgentRig(localColor, localDisplayName);
+    // Spawn local player Among-Us-style rig with equipped 3D cosmetics
+    const localRig = createAgentRig(localColor, localDisplayName, localHeadgear, localVisorTint);
     localRig.targetX = this.localX;
     localRig.targetZ = this.localZ;
     localRig.root.position.set(this.localX, 0, this.localZ);
@@ -1001,12 +1116,20 @@ export class FacilityScene3D {
       }
 
       let rig = this.agents.get(p.playerId);
+      const hg = p.headgear ?? 'NONE';
+      const vt = p.visorTint ?? 'CYAN';
       if (!rig) {
-        rig = createAgentRig(p.avatarColor, p.displayName);
+        rig = createAgentRig(p.avatarColor, p.displayName, hg, vt);
         rig.root.position.set(p.x, 0, p.z);
         this.agents.set(p.playerId, rig);
         this.scene.add(rig.root);
+      } else if (rig.currentHeadgear !== hg) {
+        rig.currentHeadgear = hg;
+        attachHeadgear(rig.headgearGroup, hg, p.avatarColor);
       }
+      const tintHex = VISOR_TINT_COLORS[vt] ?? '#22D3EE';
+      rig.visorMat.color.set(tintHex);
+      rig.visorMat.emissive.set(tintHex);
       rig.displayName = p.displayName;
       rig.colorHex = p.avatarColor;
       rig.targetX = p.x;
@@ -1051,6 +1174,7 @@ export class FacilityScene3D {
     nextTask: NextTaskIndicator | null;
     nearEmergencyButton: boolean;
     nearCctvConsole: boolean;
+    nearTechDesk: boolean;
     nearbyVent: VentLocation3D | null;
     nearbyShard: DataShard3D | null;
   } {
@@ -1402,6 +1526,7 @@ export class FacilityScene3D {
       nextTask,
       nearEmergencyButton: isNearEmergencyButton3D(this.localX, this.localZ),
       nearCctvConsole: isNearCctvConsole3D(this.localX, this.localZ),
+      nearTechDesk: isNearTechDesk3D(this.localX, this.localZ),
       nearbyVent: findNearbyVent3D(this.localX, this.localZ),
       nearbyShard: findNearbyShard3D(this.localX, this.localZ, this.currentShards),
     };

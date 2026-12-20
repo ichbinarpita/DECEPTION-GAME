@@ -1,4 +1,4 @@
-import type { AvatarId, RoomId } from './types.js';
+import type { AvatarId, CosmeticHeadgearId, RoomId, VisorTintId } from './types.js';
 import type { DoorId } from './facilityGraph.js';
 
 export interface FloorRect {
@@ -48,6 +48,8 @@ export interface ArenaPlayerPosition {
   roomId: RoomId;
   avatarColor: string;
   avatar: AvatarId;
+  headgear?: CosmeticHeadgearId;
+  visorTint?: VisorTintId;
   isContained: boolean;
 }
 
@@ -80,6 +82,13 @@ export const CCTV_CONSOLE_3D = {
   x: 11.4,
   z: -14.8,
   interactRadius: 2.9,
+} as const;
+
+export const CONTROL_TECH_DESK_3D = {
+  roomId: 'CONTROL' as RoomId,
+  x: -14.0,
+  z: -14.2,
+  interactRadius: 3.1,
 } as const;
 
 export const CCTV_CAMERA_ROOMS: RoomId[] = ['HUB', 'POWER', 'LAB'];
@@ -401,6 +410,12 @@ export function isNearCctvConsole3D(x: number, z: number): boolean {
   const dx = x - CCTV_CONSOLE_3D.x;
   const dz = z - CCTV_CONSOLE_3D.z;
   return dx * dx + dz * dz <= CCTV_CONSOLE_3D.interactRadius * CCTV_CONSOLE_3D.interactRadius;
+}
+
+export function isNearTechDesk3D(x: number, z: number): boolean {
+  const dx = x - CONTROL_TECH_DESK_3D.x;
+  const dz = z - CONTROL_TECH_DESK_3D.z;
+  return dx * dx + dz * dz <= CONTROL_TECH_DESK_3D.interactRadius * CONTROL_TECH_DESK_3D.interactRadius;
 }
 
 export function findNearbyVent3D(x: number, z: number): VentLocation3D | null {

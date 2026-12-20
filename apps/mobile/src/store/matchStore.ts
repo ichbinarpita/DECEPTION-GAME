@@ -10,7 +10,9 @@ import type {
   ClientMatchSnapshot,
   ClientToServerEvents,
   ClueCard,
+  ClueLink,
   ClueReaction,
+  CosmeticHeadgearId,
   DataShard3D,
   EmoteKind,
   MapId,
@@ -21,7 +23,9 @@ import type {
   SabotageKind,
   ServerToClientEvents,
   Team,
+  TechDoorLogEntry,
   TruthTimelinePayload,
+  VisorTintId,
 } from '@deception/shared';
 import { playFeedback } from '../utils/feedback';
 import { generateActionId } from '../utils/id';
@@ -78,6 +82,27 @@ export interface ProfileSummary {
     endedAt?: string;
   }>;
   dailyStreak: number;
+  xp: number;
+  level: number;
+  rankTitle: string;
+  nextXp: number | null;
+  medals: string[];
+  equippedHeadgear: CosmeticHeadgearId;
+  equippedVisorTint: VisorTintId;
+  unlockedHeadgear: CosmeticHeadgearId[];
+  unlockedVisorTints: VisorTintId[];
+}
+
+export interface LeaderboardRow {
+  userId: string;
+  displayName: string;
+  rankTitle: string;
+  level: number;
+  xp: number;
+  wins: number;
+  matchesPlayed: number;
+  winRate: number;
+  unlockedBadgeCount: number;
 }
 
 /**
@@ -142,6 +167,8 @@ interface MatchStoreState {
   readyToVoteSent: boolean;
   selectedAvatarId: AvatarId;
   selectedAvatarColor: string;
+  selectedHeadgear: CosmeticHeadgearId;
+  selectedVisorTint: VisorTintId;
   soundMuted: boolean;
   latestTicker: TickerItem | null;
   floatingEmotes: FloatingEmoteItem[];
@@ -150,6 +177,9 @@ interface MatchStoreState {
   activeCctvRooms: RoomId[];
   watchingCctvRoom: RoomId | null;
   arenaShards: DataShard3D[];
+  clueLinks: ClueLink[];
+  techDoorLogs: TechDoorLogEntry[] | null;
+  leaderboard: LeaderboardRow[];
   publicRooms: PublicLobbySnapshot[];
   cameraMode: 'CLOSE' | 'OVERHEAD';
 
@@ -157,9 +187,15 @@ interface MatchStoreState {
   setCameraMode: (mode: 'CLOSE' | 'OVERHEAD') => void;
   clearError: () => void;
   clearAlert: () => void;
+  clearTechDoorLogs: () => void;
   toggleColorblindMode: () => void;
   toggleSoundMuted: () => void;
-  setAvatarSelection: (avatarId: AvatarId, avatarColor: string) => Promise<void>;
+  setAvatarSelection: (
+    avatarId: AvatarId,
+    avatarColor: string,
+    headgear?: CosmeticHeadgearId,
+    visorTint?: VisorTintId
+  ) => Promise<void>;
   blockUser: (userId: string) => void;
   sendEmote: (emote: EmoteKind) => void;
   sendTyping: (activity: string, isActive: boolean) => void;
@@ -168,7 +204,15 @@ interface MatchStoreState {
   callEmergencyMeeting: () => void;
   useVent: (targetRoom: RoomId) => void;
   scanShard: (shardId: string) => void;
+  requestTechDoorLogs: () => void;
+  linkClues: (
+    clueAId: string,
+    clueBId: string,
+    label: 'CONTRADICTS' | 'CORROBORATES'
+  ) => void;
   updateMapId: (mapId: MapId) => Promise<void>;
+  updateWildcards: (enabled: boolean) => Promise<void>;
+  fetchLeaderboard: () => Promise<void>;
 
   loginGuest: (displayName: string) => Promise<boolean>;
   createRoom: (preset?: ChaosPreset) => Promise<boolean>;
@@ -300,6 +344,8 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
     readyToVoteSent: false,
     selectedAvatarId: 'VISOR',
     selectedAvatarColor: '#22D3EE',
+    selectedHeadgear: 'NONE',
+    selectedVisorTint: 'CYAN',
     soundMuted: false,
     latestTicker: null,
     floatingEmotes: [],
@@ -308,6 +354,9 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
     activeCctvRooms: [],
     watchingCctvRoom: null,
     arenaShards: [],
+    clueLinks: [],
+    techDoorLogs: null,
+    leaderboard: [],
     publicRooms: [],
     cameraMode: 'CLOSE',
 
@@ -315,18 +364,26 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
     setCameraMode: (mode) => set({ cameraMode: mode }),
     clearError: () => set({ errorBanner: null }),
     clearAlert: () => set({ alertBanner: null }),
+    clearTechDoorLogs: () => set({ techDoorLogs: null }),
     toggleColorblindMode: () =>
       set((state) => ({ colorblindMode: !state.colorblindMode })),
     toggleSoundMuted: () => set((state) => ({ soundMuted: !state.soundMuted })),
-    setAvatarSelection: async (avatarId, avatarColor) => {
-      set({ selectedAvatarId: avatarId, selectedAvatarColor: avatarColor });
+    setAvatarSelection: async (avatarId, avatarColor, headgear, visorTint) => {
+      const nextHg = headgear ?? get().selectedHeadgear;
+      const nextVt = visorTint ?? get().selectedVisorTint;
+      set({
+        selectedAvatarId: avatarId,
+        selectedAvatarColor: avatarColor,
+        selectedHeadgear: nextHg,
+        selectedVisorTint: nextVt,
+      });
       const { token, serverUrl, lobby } = get();
       if (token && lobby) {
         try {
           const res = await apiJson<{ room: PublicLobbySnapshot }>(
             `${normalizeServerUrl(serverUrl)}/rooms/${lobby.roomCode}/avatar`,
             'POST',
-            { avatarId, avatarColor },
+            { avatarId, avatarColor, headgear: nextHg, visorTint: nextVt },
             token
           );
           set({ lobby: res.room });
@@ -890,12 +947,21 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
       });
 
       socket.on('arena:vent_alert', (payload) => {
-        playFeedback('sabotageAlarm', get().soundMuted);
+        playFeedback('ventClank', get().soundMuted);
         showAlert(`⚠ ${payload.message}`);
       });
 
+      socket.on('pinboard:links_updated', (links) => {
+        set({ clueLinks: links });
+      });
+
+      socket.on('tech:door_logs', (logs) => {
+        playFeedback('shardScan', get().soundMuted);
+        set({ techDoorLogs: logs });
+      });
+
       socket.on('clue:received', (clue) => {
-        playFeedback('cluePin', get().soundMuted);
+        playFeedback('shardScan', get().soundMuted);
         showAlert(`🔍 New Clue: ${clue.headline.slice(0, 60)}`);
       });
 
@@ -1118,7 +1184,7 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
     },
 
     callEmergencyMeeting: () => {
-      playFeedback('sabotageAlarm', get().soundMuted);
+      playFeedback('emergencyAlarm', get().soundMuted);
       activeSocket?.emit('action:emergency_meeting', {
         clientActionId: generateActionId(),
       });
@@ -1134,10 +1200,26 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
     },
 
     scanShard: (shardId) => {
-      playFeedback('cluePin', get().soundMuted);
+      playFeedback('shardScan', get().soundMuted);
       activeSocket?.emit('action:scan_shard', {
         clientActionId: generateActionId(),
         shardId,
+      });
+    },
+
+    requestTechDoorLogs: () => {
+      activeSocket?.emit('action:tech_logs', {
+        clientActionId: generateActionId(),
+      });
+    },
+
+    linkClues: (clueAId, clueBId, label) => {
+      playFeedback('cluePin', get().soundMuted);
+      activeSocket?.emit('pinboard:link_clues', {
+        clientActionId: generateActionId(),
+        clueAId,
+        clueBId,
+        label,
       });
     },
 
@@ -1154,6 +1236,35 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
         set({ lobby: res.room });
       } catch (err) {
         showError(err instanceof Error ? err.message : 'Failed to update map');
+      }
+    },
+
+    updateWildcards: async (enabled) => {
+      const { token, serverUrl, lobby } = get();
+      if (!token || !lobby) return;
+      try {
+        const res = await apiJson<{ room: PublicLobbySnapshot }>(
+          `${normalizeServerUrl(serverUrl)}/rooms/${lobby.roomCode}/wildcards`,
+          'POST',
+          { enabled },
+          token
+        );
+        set({ lobby: res.room });
+      } catch (err) {
+        showError(err instanceof Error ? err.message : 'Failed to toggle wildcard roles');
+      }
+    },
+
+    fetchLeaderboard: async () => {
+      const base = normalizeServerUrl(get().serverUrl);
+      try {
+        const res = await apiJson<{ leaderboard: LeaderboardRow[] }>(
+          `${base}/api/leaderboard`,
+          'GET'
+        );
+        set({ leaderboard: res.leaderboard });
+      } catch {
+        // Non-blocking leaderboard fetch
       }
     },
   };

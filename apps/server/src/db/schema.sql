@@ -16,9 +16,15 @@ CREATE TABLE IF NOT EXISTS profiles (
   user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   avatar_id VARCHAR(64) NOT NULL DEFAULT 'default_agent',
   title_badge VARCHAR(64),
-  cosmetics_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+  xp INTEGER NOT NULL DEFAULT 0,
+  level SMALLINT NOT NULL DEFAULT 1,
+  rank_title VARCHAR(32) NOT NULL DEFAULT 'Rookie',
+  medals_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+  cosmetics_json JSONB NOT NULL DEFAULT '{"headgear":"NONE","visorTint":"CYAN"}'::jsonb,
   accessibility_prefs JSONB NOT NULL DEFAULT '{}'::jsonb
 );
+
+CREATE INDEX IF NOT EXISTS idx_profiles_xp ON profiles(xp DESC);
 
 CREATE TABLE IF NOT EXISTS rooms (
   id UUID PRIMARY KEY,

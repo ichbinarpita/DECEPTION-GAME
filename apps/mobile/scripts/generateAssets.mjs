@@ -110,6 +110,38 @@ writeWav('matchReveal.wav', 0.65, (t, d) => {
   return ((c1 + c2 + c3) / 3) * env(t, d, 0.02) * 0.55;
 });
 
+// Sprint 10B: Adaptive ambient loops (seamless integer-cycle frequencies over 4.0s)
+writeWav('ambientCalm.wav', 4.0, (t) => {
+  const drone = Math.sin(2 * Math.PI * 55 * t) * 0.14;
+  const fifth = Math.sin(2 * Math.PI * 82.5 * t) * 0.07;
+  const shimmer = Math.sin(2 * Math.PI * 110 * t) * (0.03 + 0.02 * Math.sin(2 * Math.PI * 0.5 * t));
+  return drone + fifth + shimmer;
+});
+
+writeWav('ambientTension.wav', 4.0, (t) => {
+  const pulse = 0.55 + 0.45 * Math.sin(2 * Math.PI * 2.0 * t);
+  const bass = Math.sin(2 * Math.PI * 62.5 * t) * 0.22 * pulse;
+  const dissonant = Math.sin(2 * Math.PI * 92.5 * t) * 0.11 * pulse;
+  const tick = Math.sin(2 * Math.PI * 220 * t) * Math.max(0, Math.sin(2 * Math.PI * 4.0 * t)) * 0.04;
+  return bass + dissonant + tick;
+});
+
+writeWav('ventClank.wav', 0.32, (t, d) => {
+  const metal = Math.sin(2 * Math.PI * 190 * t) + Math.sin(2 * Math.PI * 430 * t) * 0.6;
+  const rattle = rand() * 0.35;
+  return (metal * 0.35 + rattle * 0.45) * env(t, d, 0.004) * 0.48;
+});
+
+writeWav('emergencyAlarm.wav', 0.72, (t, d) => {
+  const sweep = 420 + 280 * Math.abs(Math.sin(2 * Math.PI * 3.0 * t));
+  return (Math.sin(2 * Math.PI * sweep * t) * 0.7 + (2 * ((t * sweep * 0.5) % 1) - 1) * 0.25) * env(t, d, 0.01) * 0.36;
+});
+
+writeWav('shardScan.wav', 0.38, (t, d) => {
+  const f = 580 + t * 1450;
+  return (Math.sin(2 * Math.PI * f * t) + Math.sin(2 * Math.PI * f * 1.5 * t) * 0.4) * env(t, d, 0.01) * 0.3;
+});
+
 // ---------------------------------------------------------------------------
 // 2. Pure Node PNG Encoder (CRC32 + Zlib Deflate) for App Branding Assets
 // ---------------------------------------------------------------------------

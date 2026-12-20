@@ -118,6 +118,8 @@ export function projectForPlayer(
       isContained: p.isContained,
       avatarId: p.avatarId,
       avatarColor: p.avatarColor,
+      headgear: p.headgear,
+      visorTint: p.visorTint,
     };
 
     const showRoom =
@@ -171,6 +173,8 @@ export function projectForPlayer(
     myState,
     publicPlayers,
     pinnedClues,
+    clueLinks: state.clueLinks.map((l) => ({ ...l })),
+    wildcardsEnabled: state.wildcardsEnabled,
     lastVoteResolution: state.lastVoteResolution
       ? {
           round: state.lastVoteResolution.round,

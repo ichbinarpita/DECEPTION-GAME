@@ -6,8 +6,10 @@ import {
   type BotDifficulty,
   type ChaosPreset,
   type ClueReaction,
+  type CosmeticHeadgearId,
   type MapId,
   type RoomVisibility,
+  type VisorTintId,
 } from '@deception/shared';
 import {
   BOT_CALLSIGNS,
@@ -32,6 +34,8 @@ export interface RoomMember {
   isBot: boolean;
   avatarId: AvatarId;
   avatarColor: string;
+  headgear: CosmeticHeadgearId;
+  visorTint: VisorTintId;
   joinedAtMs: number;
 }
 
@@ -41,6 +45,7 @@ export interface RoomRecord {
   hostUserId: string;
   preset: ChaosPreset;
   mapId: MapId;
+  wildcardsEnabled: boolean;
   botDifficulty: BotDifficulty;
   visibility: RoomVisibility;
   autoFillBots: boolean;
@@ -65,6 +70,7 @@ export interface PublicLobbyState {
   hostUserId: string;
   preset: ChaosPreset;
   mapId: MapId;
+  wildcardsEnabled: boolean;
   botDifficulty: BotDifficulty;
   visibility: RoomVisibility;
   autoFillBots: boolean;
@@ -82,6 +88,8 @@ export interface PublicLobbyState {
     isBot: boolean;
     avatarId: AvatarId;
     avatarColor: string;
+    headgear: CosmeticHeadgearId;
+    visorTint: VisorTintId;
   }>;
 }
 
@@ -214,6 +222,7 @@ export class RoomService {
       hostUserId: room.hostUserId,
       preset: room.preset,
       mapId: room.mapId,
+      wildcardsEnabled: room.wildcardsEnabled,
       botDifficulty: room.botDifficulty,
       visibility: room.visibility,
       autoFillBots: room.autoFillBots,
@@ -233,6 +242,8 @@ export class RoomService {
           isBot: m.isBot,
           avatarId: m.avatarId,
           avatarColor: m.avatarColor,
+          headgear: m.headgear,
+          visorTint: m.visorTint,
         };
       }),
     };
@@ -341,6 +352,7 @@ export class RoomService {
       hostUserId: hostUser.userId,
       preset,
       mapId: 'LAST_FACILITY',
+      wildcardsEnabled: false,
       botDifficulty,
       visibility: 'PRIVATE',
       autoFillBots: true,
@@ -360,6 +372,8 @@ export class RoomService {
             isBot: false,
             avatarId: hostUser.avatarId ?? AVATAR_IDS[0],
             avatarColor: hostUser.avatarColor ?? AVATAR_COLORS[0],
+            headgear: 'NONE',
+            visorTint: 'CYAN',
             joinedAtMs: Date.now(),
           },
         ],
@@ -422,6 +436,8 @@ export class RoomService {
       isBot: false,
       avatarId: user.avatarId ?? AVATAR_IDS[idx % AVATAR_IDS.length]!,
       avatarColor: user.avatarColor ?? AVATAR_COLORS[idx % AVATAR_COLORS.length]!,
+      headgear: 'NONE',
+      visorTint: 'CYAN',
       joinedAtMs: Date.now(),
     });
     room.memberOrder.push(user.userId);
@@ -457,6 +473,8 @@ export class RoomService {
       isBot: true,
       avatarId: AVATAR_IDS[botIdx % AVATAR_IDS.length]!,
       avatarColor: AVATAR_COLORS[botIdx % AVATAR_COLORS.length]!,
+      headgear: botIdx % 3 === 0 ? 'HEADSET' : botIdx % 3 === 1 ? 'FEDORA' : 'NONE',
+      visorTint: botIdx % 2 === 0 ? 'CYAN' : 'AMBER',
       joinedAtMs: Date.now(),
     });
     room.memberOrder.push(botId);
@@ -564,7 +582,9 @@ export class RoomService {
     roomCode: string,
     userId: string,
     avatarId: AvatarId,
-    avatarColor: string
+    avatarColor: string,
+    headgear?: CosmeticHeadgearId,
+    visorTint?: VisorTintId
   ): RoomRecord {
     const room = this.getRoomByCode(roomCode);
     if (!room) throw new RoomServiceError('ROOM_NOT_FOUND', 'Room not found', 404);
@@ -572,6 +592,25 @@ export class RoomService {
     if (!member) throw new RoomServiceError('NOT_IN_ROOM', 'Player not in room', 403);
     member.avatarId = avatarId;
     member.avatarColor = avatarColor;
+    if (headgear !== undefined) member.headgear = headgear;
+    if (visorTint !== undefined) member.visorTint = visorTint;
+    return room;
+  }
+
+  public setWildcardsEnabled(
+    roomCode: string,
+    hostUserId: string,
+    enabled: boolean
+  ): RoomRecord {
+    const room = this.getRoomByCode(roomCode);
+    if (!room) throw new RoomServiceError('ROOM_NOT_FOUND', 'Room not found', 404);
+    if (room.hostUserId !== hostUserId) {
+      throw new RoomServiceError('FORBIDDEN', 'Only host can toggle Wildcard Roles', 403);
+    }
+    if (room.status !== 'LOBBY') {
+      throw new RoomServiceError('INVALID_PHASE', 'Cannot change wildcards after match start', 409);
+    }
+    room.wildcardsEnabled = enabled;
     return room;
   }
 
@@ -691,6 +730,8 @@ export class RoomService {
         displayName: m.displayName,
         avatarId: m.avatarId,
         avatarColor: m.avatarColor,
+        headgear: m.headgear,
+        visorTint: m.visorTint,
       };
     });
 
@@ -700,6 +741,7 @@ export class RoomService {
       seed: options?.seed ?? Math.floor(Math.random() * 2_000_000_000),
       preset: room.preset,
       mapId: room.mapId,
+      wildcardsEnabled: room.wildcardsEnabled,
       startTimeMs: Date.now(),
       config: options?.config,
       forcedRoles: options?.forcedRoles,
@@ -872,6 +914,27 @@ export class RoomService {
           };
         })
       );
+
+      // Sprint 10B: Award XP & career medals automatically at match end
+      for (const uid of raw.playerOrder) {
+        const member = room.members.get(uid);
+        if (member?.isBot) continue;
+        const p = raw.players.get(uid)!;
+        const won = p.team === raw.winningTeam;
+        const xpGain =
+          40 +
+          (won ? 80 : 15) +
+          p.completedMissionIds.length * 15 +
+          p.exposedForgeriesCount * 35;
+        let medal: string | undefined;
+        if (won && p.role === 'SABOTEUR' && !p.isContained) medal = 'Ghost Saboteur';
+        else if (won && p.team === 'CREW' && p.exposedForgeriesCount > 0) medal = 'Zero-Error Sleuth';
+        else if (p.emergencyMeetingUsed) medal = 'Emergency Caller';
+        else if (raw.groundTruthLog.some((e) => e.type === 'SHARD_SCANNED' && e.actorId === uid)) {
+          medal = 'Shard Hunter';
+        }
+        await this.eventStore.awardXp(uid, xpGain, medal);
+      }
     }
   }
 

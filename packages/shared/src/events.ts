@@ -2,14 +2,18 @@ import type {
   AvatarId,
   ChaosPreset,
   ClueCard,
+  ClueLink,
   ClueReaction,
   ClientMatchSnapshot,
+  CosmeticHeadgearId,
   EmoteKind,
   MapId,
   Phase,
   RoomId,
   SabotageKind,
+  TechDoorLogEntry,
   TruthTimelinePayload,
+  VisorTintId,
 } from './types.js';
 import type { ArenaPlayerPosition, DataShard3D } from './facilityLayout3D.js';
 
@@ -22,6 +26,7 @@ export interface PublicLobbySnapshot {
   hostUserId: string;
   preset: ChaosPreset;
   mapId: MapId;
+  wildcardsEnabled: boolean;
   botDifficulty: BotDifficulty;
   visibility: RoomVisibility;
   autoFillBots: boolean;
@@ -39,6 +44,8 @@ export interface PublicLobbySnapshot {
     isBot: boolean;
     avatarId: AvatarId;
     avatarColor: string;
+    headgear: CosmeticHeadgearId;
+    visorTint: VisorTintId;
   }>;
 }
 
@@ -90,6 +97,13 @@ export interface ClientToServerEvents {
   'action:emergency_meeting': (p: { clientActionId: string }) => void;
   'action:vent': (p: { clientActionId: string; targetRoom: RoomId }) => void;
   'action:scan_shard': (p: { clientActionId: string; shardId: string }) => void;
+  'action:tech_logs': (p: { clientActionId: string }) => void;
+  'pinboard:link_clues': (p: {
+    clientActionId: string;
+    clueAId: string;
+    clueBId: string;
+    label: 'CONTRADICTS' | 'CORROBORATES';
+  }) => void;
 }
 
 export interface ServerToClientEvents {
@@ -99,6 +113,8 @@ export interface ServerToClientEvents {
   'arena:cctv_status': (p: { activeCams: RoomId[] }) => void;
   'arena:shards': (shards: DataShard3D[]) => void;
   'arena:vent_alert': (p: { roomId: RoomId; message: string; sentAtMs: number }) => void;
+  'pinboard:links_updated': (links: ClueLink[]) => void;
+  'tech:door_logs': (logs: TechDoorLogEntry[]) => void;
   'match:phase_change': (p: { phase: Phase; round: number; endsAtMs: number }) => void;
   'match:ticker': (p: {
     id: string;

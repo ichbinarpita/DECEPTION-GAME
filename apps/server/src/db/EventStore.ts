@@ -1,10 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import type {
-  ChaosPreset,
-  GroundTruthEvent,
-  RoleId,
-  ServerClueRecord,
-  Team,
+import {
+  getRankForXp,
+  getUnlockedCosmetics,
+  type ChaosPreset,
+  type CosmeticHeadgearId,
+  type GroundTruthEvent,
+  type RoleId,
+  type ServerClueRecord,
+  type Team,
+  type VisorTintId,
 } from '@deception/shared';
 import pg from 'pg';
 
@@ -78,6 +82,27 @@ export interface UserProfileSummary {
     endedAt?: Date;
   }>;
   dailyStreak: number;
+  xp: number;
+  level: number;
+  rankTitle: string;
+  nextXp: number | null;
+  medals: string[];
+  equippedHeadgear: CosmeticHeadgearId;
+  equippedVisorTint: VisorTintId;
+  unlockedHeadgear: CosmeticHeadgearId[];
+  unlockedVisorTints: VisorTintId[];
+}
+
+export interface LeaderboardEntry {
+  userId: string;
+  displayName: string;
+  rankTitle: string;
+  level: number;
+  xp: number;
+  wins: number;
+  matchesPlayed: number;
+  winRate: number;
+  unlockedBadgeCount: number;
 }
 
 export interface EventStore {
@@ -106,6 +131,13 @@ export interface EventStore {
   ): Promise<StoredModerationReport>;
   getModerationReports(): Promise<StoredModerationReport[]>;
   getUserProfileSummary(userId: string): Promise<UserProfileSummary>;
+  awardXp(userId: string, amount: number, medal?: string): Promise<{ xp: number; level: number; rankTitle: string }>;
+  setUserCosmetics(
+    userId: string,
+    headgear: CosmeticHeadgearId,
+    visorTint: VisorTintId
+  ): Promise<{ headgear: CosmeticHeadgearId; visorTint: VisorTintId }>;
+  getLeaderboard(limit?: number): Promise<LeaderboardEntry[]>;
   close(): Promise<void>;
 }
 
@@ -124,6 +156,10 @@ export class InMemoryEventStore implements EventStore {
   public readonly votesByMatch = new Map<string, Set<string>>();
   public readonly dailyStats = new Map<string, { completionCount: number; correctCount: number }>();
   public readonly userStreaks = new Map<string, { streak: number; lastCorrectDate: string }>();
+  public readonly userProgression = new Map<
+    string,
+    { xp: number; medals: Set<string>; headgear: CosmeticHeadgearId; visorTint: VisorTintId }
+  >();
   public readonly moderationReports: StoredModerationReport[] = [];
 
   async createGuestUser(displayName: string): Promise<StoredUser> {
@@ -214,6 +250,7 @@ export class InMemoryEventStore implements EventStore {
       if (prev.lastCorrectDate !== caseDate) {
         nextStreak = prev.streak + 1;
         this.userStreaks.set(userId, { streak: nextStreak, lastCorrectDate: caseDate });
+        void this.awardXp(userId, 60, nextStreak >= 3 ? 'Daily Deduction Ace' : undefined);
       }
     } else if (prev.lastCorrectDate !== caseDate) {
       nextStreak = 0;
@@ -296,6 +333,16 @@ export class InMemoryEventStore implements EventStore {
       });
     }
 
+    const prog = this.userProgression.get(userId) ?? {
+      xp: 0,
+      medals: new Set<string>(),
+      headgear: 'NONE' as CosmeticHeadgearId,
+      visorTint: 'CYAN' as VisorTintId,
+    };
+    const streak = this.userStreaks.get(userId)?.streak ?? 0;
+    const rank = getRankForXp(prog.xp);
+    const unlocked = getUnlockedCosmetics(prog.xp, streak);
+
     return {
       userId,
       matchesPlayed,
@@ -304,8 +351,85 @@ export class InMemoryEventStore implements EventStore {
       roleStats,
       awardsEarned,
       recentMatches: recentMatches.reverse().slice(0, 15),
-      dailyStreak: this.userStreaks.get(userId)?.streak ?? 0,
+      dailyStreak: streak,
+      xp: prog.xp,
+      level: rank.level,
+      rankTitle: rank.title,
+      nextXp: rank.nextXp,
+      medals: [...prog.medals],
+      equippedHeadgear: prog.headgear,
+      equippedVisorTint: prog.visorTint,
+      unlockedHeadgear: unlocked.headgear,
+      unlockedVisorTints: unlocked.visorTints,
     };
+  }
+
+  async awardXp(
+    userId: string,
+    amount: number,
+    medal?: string
+  ): Promise<{ xp: number; level: number; rankTitle: string }> {
+    const prog = this.userProgression.get(userId) ?? {
+      xp: 0,
+      medals: new Set<string>(),
+      headgear: 'NONE' as CosmeticHeadgearId,
+      visorTint: 'CYAN' as VisorTintId,
+    };
+    prog.xp = Math.max(0, prog.xp + Math.round(amount));
+    if (medal) prog.medals.add(medal);
+    this.userProgression.set(userId, prog);
+    const rank = getRankForXp(prog.xp);
+    return { xp: prog.xp, level: rank.level, rankTitle: rank.title };
+  }
+
+  async setUserCosmetics(
+    userId: string,
+    headgear: CosmeticHeadgearId,
+    visorTint: VisorTintId
+  ): Promise<{ headgear: CosmeticHeadgearId; visorTint: VisorTintId }> {
+    const prog = this.userProgression.get(userId) ?? {
+      xp: 0,
+      medals: new Set<string>(),
+      headgear: 'NONE' as CosmeticHeadgearId,
+      visorTint: 'CYAN' as VisorTintId,
+    };
+    const streak = this.userStreaks.get(userId)?.streak ?? 0;
+    const unlocked = getUnlockedCosmetics(prog.xp, streak);
+    prog.headgear = unlocked.headgear.includes(headgear) ? headgear : 'NONE';
+    prog.visorTint = unlocked.visorTints.includes(visorTint) ? visorTint : 'CYAN';
+    this.userProgression.set(userId, prog);
+    return { headgear: prog.headgear, visorTint: prog.visorTint };
+  }
+
+  async getLeaderboard(limit = 20): Promise<LeaderboardEntry[]> {
+    const ids = new Set<string>([
+      ...this.users.keys(),
+      ...this.userProgression.keys(),
+    ]);
+    const rows: LeaderboardEntry[] = [];
+    for (const uid of ids) {
+      const user = this.users.get(uid);
+      if (!user) continue;
+      const summary = await this.getUserProfileSummary(uid);
+      const winRate =
+        summary.matchesPlayed > 0
+          ? Math.round((summary.wins / summary.matchesPlayed) * 100)
+          : 0;
+      rows.push({
+        userId: uid,
+        displayName: user.displayName,
+        rankTitle: summary.rankTitle,
+        level: summary.level,
+        xp: summary.xp,
+        wins: summary.wins,
+        matchesPlayed: summary.matchesPlayed,
+        winRate,
+        unlockedBadgeCount: summary.medals.length + summary.awardsEarned.length,
+      });
+    }
+    return rows
+      .sort((a, b) => b.xp - a.xp || b.wins - a.wins)
+      .slice(0, limit);
   }
 
   async close(): Promise<void> {
@@ -621,7 +745,85 @@ export class PostgresEventStore implements EventStore {
       awardsEarned,
       recentMatches,
       dailyStreak: 0,
+      xp: 0,
+      level: 1,
+      rankTitle: 'Rookie',
+      nextXp: 200,
+      medals: [],
+      equippedHeadgear: 'NONE',
+      equippedVisorTint: 'CYAN',
+      unlockedHeadgear: ['NONE', 'FEDORA'],
+      unlockedVisorTints: ['CYAN', 'AMBER'],
     };
+  }
+
+  async awardXp(
+    userId: string,
+    amount: number,
+    medal?: string
+  ): Promise<{ xp: number; level: number; rankTitle: string }> {
+    const res = await this.pool.query(
+      `INSERT INTO profiles (user_id, xp)
+       VALUES ($1, $2)
+       ON CONFLICT (user_id) DO UPDATE SET xp = profiles.xp + $2
+       RETURNING xp`,
+      [userId, Math.round(amount)]
+    );
+    const xp = Number(res.rows[0]?.xp ?? 0);
+    const rank = getRankForXp(xp);
+    await this.pool.query(
+      `UPDATE profiles SET level = $2, rank_title = $3 WHERE user_id = $1`,
+      [userId, rank.level, rank.title]
+    );
+    if (medal) {
+      await this.pool.query(
+        `UPDATE profiles
+         SET medals_json = CASE
+           WHEN medals_json @> to_jsonb($2::text) THEN medals_json
+           ELSE medals_json || to_jsonb($2::text)
+         END
+         WHERE user_id = $1`,
+        [userId, medal]
+      );
+    }
+    return { xp, level: rank.level, rankTitle: rank.title };
+  }
+
+  async setUserCosmetics(
+    userId: string,
+    headgear: CosmeticHeadgearId,
+    visorTint: VisorTintId
+  ): Promise<{ headgear: CosmeticHeadgearId; visorTint: VisorTintId }> {
+    await this.pool.query(
+      `INSERT INTO profiles (user_id, cosmetics_json)
+       VALUES ($1, $2::jsonb)
+       ON CONFLICT (user_id) DO UPDATE SET cosmetics_json = $2::jsonb`,
+      [userId, JSON.stringify({ headgear, visorTint })]
+    );
+    return { headgear, visorTint };
+  }
+
+  async getLeaderboard(limit = 20): Promise<LeaderboardEntry[]> {
+    const res = await this.pool.query(
+      `SELECT u.id, u.display_name, COALESCE(p.xp, 0) AS xp, COALESCE(p.level, 1) AS level,
+              COALESCE(p.rank_title, 'Rookie') AS rank_title,
+              COALESCE(jsonb_array_length(p.medals_json), 0) AS badge_count
+       FROM users u
+       LEFT JOIN profiles p ON p.user_id = u.id
+       ORDER BY xp DESC LIMIT $1`,
+      [limit]
+    );
+    return res.rows.map((r) => ({
+      userId: r.id as string,
+      displayName: r.display_name as string,
+      rankTitle: r.rank_title as string,
+      level: Number(r.level),
+      xp: Number(r.xp),
+      wins: 0,
+      matchesPlayed: 0,
+      winRate: 0,
+      unlockedBadgeCount: Number(r.badge_count),
+    }));
   }
 
   async close(): Promise<void> {

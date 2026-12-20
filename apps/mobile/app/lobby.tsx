@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { AVATAR_COLORS, AVATAR_IDS } from '@deception/shared';
+import { AVATAR_COLORS, AVATAR_IDS, COSMETIC_HEADGEAR_IDS, VISOR_TINT_IDS } from '@deception/shared';
 import { AgentAvatar } from '../src/components/AgentAvatar';
 import { ReportModal } from '../src/components/ReportModal';
 import { useMatchStore } from '../src/store/matchStore';
@@ -18,11 +18,14 @@ export default function LobbyScreen() {
     errorBanner,
     selectedAvatarId,
     selectedAvatarColor,
+    selectedHeadgear,
+    selectedVisorTint,
     setAvatarSelection,
     clearError,
     toggleReady,
     updatePreset,
     updateMapId,
+    updateWildcards,
     updateRoomVisibility,
     manageBots,
     startMatch,
@@ -205,7 +208,73 @@ export default function LobbyScreen() {
               />
             ))}
           </View>
+          <Text style={styles.presetDesc}>3D Headgear & Visor Tint</Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            {COSMETIC_HEADGEAR_IDS.map((hg) => (
+              <Pressable
+                key={hg}
+                style={[
+                  styles.presetBtn,
+                  { minWidth: 0, flexGrow: 0, paddingVertical: 5, paddingHorizontal: 8 },
+                  selectedHeadgear === hg && styles.presetBtnActive,
+                ]}
+                onPress={() =>
+                  void setAvatarSelection(selectedAvatarId, selectedAvatarColor, hg, selectedVisorTint)
+                }
+              >
+                <Text style={{ color: selectedHeadgear === hg ? COLORS.cyan : COLORS.textMuted, fontSize: 10, fontWeight: '800' }}>
+                  {hg.replace('_', ' ')}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          <View style={{ flexDirection: 'row', gap: 6 }}>
+            {VISOR_TINT_IDS.map((vt) => (
+              <Pressable
+                key={vt}
+                style={[
+                  styles.presetBtn,
+                  { minWidth: 0, flexGrow: 1, paddingVertical: 5, alignItems: 'center' },
+                  selectedVisorTint === vt && styles.presetBtnActive,
+                ]}
+                onPress={() =>
+                  void setAvatarSelection(selectedAvatarId, selectedAvatarColor, selectedHeadgear, vt)
+                }
+              >
+                <Text style={{ color: selectedVisorTint === vt ? COLORS.amber : COLORS.textMuted, fontSize: 10, fontWeight: '800' }}>
+                  {vt}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
         </View>
+
+        {isHost && (
+          <View style={styles.card}>
+            <Text style={styles.sectionTitle}>
+              Wildcard & Specialist Roles (Host)
+            </Text>
+            <Pressable
+              style={[
+                styles.presetBtn,
+                lobby.wildcardsEnabled && styles.presetBtnActive,
+              ]}
+              onPress={() => void updateWildcards(!lobby.wildcardsEnabled)}
+            >
+              <Text
+                style={[
+                  styles.presetLabel,
+                  {
+                    textAlign: 'center',
+                    color: lobby.wildcardsEnabled ? COLORS.amber : COLORS.textMuted,
+                  },
+                ]}
+              >
+                🃏 Wildcard Roles: {lobby.wildcardsEnabled ? 'ON (Whistleblower / Scapegoat / Technician)' : 'OFF (Classic Roster)'}
+              </Text>
+            </Pressable>
+          </View>
+        )}
 
         {isHost && (
           <View style={styles.card}>

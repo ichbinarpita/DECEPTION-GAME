@@ -22,6 +22,7 @@ export type RoleId =
   | 'SECURITY'
   | 'MEDIC'
   | 'ANALYST'
+  | 'TECHNICIAN'
   | 'SABOTEUR'
   | 'WHISTLEBLOWER'
   | 'SCAPEGOAT';
@@ -63,6 +64,79 @@ export type AvatarColor = (typeof AVATAR_COLORS)[number];
 
 export const EMOTE_KINDS = ['SUS', 'ALIBI', 'LIAR', 'THINK', 'NICE'] as const;
 export type EmoteKind = (typeof EMOTE_KINDS)[number];
+
+export const COSMETIC_HEADGEAR_IDS = [
+  'NONE',
+  'FEDORA',
+  'HEADSET',
+  'CROWN',
+  'HORNS',
+  'HOLO_CAPE',
+] as const;
+export type CosmeticHeadgearId = (typeof COSMETIC_HEADGEAR_IDS)[number];
+
+export const VISOR_TINT_IDS = ['CYAN', 'AMBER', 'CRIMSON', 'PRISM'] as const;
+export type VisorTintId = (typeof VISOR_TINT_IDS)[number];
+
+export const VISOR_TINT_COLORS: Record<VisorTintId, string> = {
+  CYAN: '#22D3EE',
+  AMBER: '#F59E0B',
+  CRIMSON: '#F43F5E',
+  PRISM: '#E879F9',
+};
+
+export interface ClueLink {
+  linkId: string;
+  clueAId: string;
+  clueBId: string;
+  label: 'CONTRADICTS' | 'CORROBORATES';
+  createdBy: string;
+  createdAtMs: number;
+}
+
+export interface TechDoorLogEntry {
+  doorId: string;
+  roomId: RoomId;
+  timeWindow: string;
+  actorName: string;
+}
+
+export const RANK_TITLES = [
+  { minXp: 0, level: 1, title: 'Rookie' },
+  { minXp: 200, level: 2, title: 'Operative' },
+  { minXp: 500, level: 3, title: 'Investigator' },
+  { minXp: 950, level: 4, title: 'Cipher' },
+  { minXp: 1600, level: 5, title: 'Shadow Architect' },
+] as const;
+
+export function getRankForXp(xp: number): { level: number; title: string; nextXp: number | null } {
+  let current: (typeof RANK_TITLES)[number] = RANK_TITLES[0];
+  let nextXp: number | null = null;
+  for (let i = 0; i < RANK_TITLES.length; i++) {
+    const r = RANK_TITLES[i]!;
+    if (xp >= r.minXp) {
+      current = r;
+      nextXp = RANK_TITLES[i + 1]?.minXp ?? null;
+    }
+  }
+  return { level: current.level, title: current.title, nextXp };
+}
+
+export function getUnlockedCosmetics(xp: number, dailyStreak: number): {
+  headgear: CosmeticHeadgearId[];
+  visorTints: VisorTintId[];
+} {
+  const headgear: CosmeticHeadgearId[] = ['NONE', 'FEDORA'];
+  if (xp >= 150) headgear.push('HEADSET');
+  if (xp >= 450 || dailyStreak >= 2) headgear.push('HORNS');
+  if (xp >= 850 || dailyStreak >= 4) headgear.push('HOLO_CAPE');
+  if (xp >= 1400 || dailyStreak >= 7) headgear.push('CROWN');
+
+  const visorTints: VisorTintId[] = ['CYAN', 'AMBER'];
+  if (xp >= 300 || dailyStreak >= 2) visorTints.push('CRIMSON');
+  if (xp >= 900 || dailyStreak >= 5) visorTints.push('PRISM');
+  return { headgear, visorTints };
+}
 
 export type GroundTruthEventType =
   | 'TRANSIT'
@@ -154,9 +228,13 @@ export interface ClientMatchSnapshot {
     isContained: boolean;
     avatarId?: AvatarId;
     avatarColor?: string;
+    headgear?: CosmeticHeadgearId;
+    visorTint?: VisorTintId;
     visibleRoom?: RoomId; // Only populated if same room, Glass House, or Lockdown
   }>;
   pinnedClues: ClueCard[];
+  clueLinks: ClueLink[];
+  wildcardsEnabled: boolean;
   lastVoteResolution?: {
     round: number;
     tallies: Record<string, number>;
@@ -187,6 +265,7 @@ export const ROLE_TO_TEAM: Record<RoleId, Team> = {
   SECURITY: 'CREW',
   MEDIC: 'CREW',
   ANALYST: 'CREW',
+  TECHNICIAN: 'CREW',
   SABOTEUR: 'SABOTEUR',
   WHISTLEBLOWER: 'NEUTRAL',
   SCAPEGOAT: 'NEUTRAL',

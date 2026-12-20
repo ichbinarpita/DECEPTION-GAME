@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { COSMETIC_HEADGEAR_IDS, VISOR_TINT_IDS } from '@deception/shared';
 import { useMatchStore } from '../src/store/matchStore';
 import { COLORS, ROLE_INFO } from '../src/theme';
 
@@ -10,20 +11,28 @@ export default function ProfileScreen() {
   const {
     user,
     profileSummary,
+    leaderboard,
     dailyStreak,
     colorblindMode,
     soundMuted,
     blockedUserIds,
+    selectedAvatarId,
+    selectedAvatarColor,
+    selectedHeadgear,
+    selectedVisorTint,
+    setAvatarSelection,
     toggleColorblindMode,
     toggleSoundMuted,
     fetchProfile,
+    fetchLeaderboard,
   } = useMatchStore();
 
   useEffect(() => {
+    void fetchLeaderboard();
     if (user) {
       void fetchProfile();
     }
-  }, [user, fetchProfile]);
+  }, [user, fetchProfile, fetchLeaderboard]);
 
   const winRate =
     profileSummary && profileSummary.matchesPlayed > 0
@@ -42,8 +51,12 @@ export default function ProfileScreen() {
         </View>
 
         <View style={styles.card}>
-          <Text style={styles.kicker}>OPERATIVE</Text>
+          <Text style={styles.kicker}>OPERATIVE · {profileSummary?.rankTitle?.toUpperCase() ?? 'ROOKIE'} (LVL {profileSummary?.level ?? 1})</Text>
           <Text style={styles.callsign}>{user?.displayName ?? 'Guest (Not Signed In)'}</Text>
+          <Text style={styles.mutedSmall}>
+            XP: {profileSummary?.xp ?? 0}
+            {profileSummary?.nextXp ? ` / ${profileSummary.nextXp} to next rank` : ' (MAX RANK)'}
+          </Text>
           <View style={styles.statsRow}>
             <View style={styles.statBox}>
               <Text style={styles.statVal}>{profileSummary?.matchesPlayed ?? 0}</Text>
@@ -60,6 +73,88 @@ export default function ProfileScreen() {
               <Text style={styles.statLbl}>Daily Streak</Text>
             </View>
           </View>
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>3D Wardrobe & Cosmetics</Text>
+          <Text style={styles.mutedSmall}>
+            Headgear (Starter free · earn XP or Daily Streak to unlock)
+          </Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            {COSMETIC_HEADGEAR_IDS.map((hg) => {
+              const unlocked = (profileSummary?.unlockedHeadgear ?? ['NONE', 'FEDORA']).includes(hg);
+              const equipped = selectedHeadgear === hg;
+              return (
+                <Pressable
+                  key={hg}
+                  disabled={!unlocked}
+                  style={{
+                    borderWidth: 1,
+                    borderColor: equipped ? COLORS.cyan : COLORS.glassBorder,
+                    backgroundColor: equipped ? COLORS.cyanBg : 'rgba(11,18,32,0.85)',
+                    borderRadius: 8,
+                    paddingHorizontal: 9,
+                    paddingVertical: 6,
+                    opacity: unlocked ? 1 : 0.4,
+                  }}
+                  onPress={() =>
+                    void setAvatarSelection(selectedAvatarId, selectedAvatarColor, hg, selectedVisorTint)
+                  }
+                >
+                  <Text style={{ color: equipped ? COLORS.cyan : COLORS.text, fontSize: 10.5, fontWeight: '800' }}>
+                    {unlocked ? hg.replace('_', ' ') : `🔒 ${hg.replace('_', ' ')}`}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          <Text style={styles.mutedSmall}>Visor Tints</Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            {VISOR_TINT_IDS.map((vt) => {
+              const unlocked = (profileSummary?.unlockedVisorTints ?? ['CYAN', 'AMBER']).includes(vt);
+              const equipped = selectedVisorTint === vt;
+              return (
+                <Pressable
+                  key={vt}
+                  disabled={!unlocked}
+                  style={{
+                    borderWidth: 1,
+                    borderColor: equipped ? COLORS.amber : COLORS.glassBorder,
+                    backgroundColor: equipped ? COLORS.amberBg : 'rgba(11,18,32,0.85)',
+                    borderRadius: 8,
+                    paddingHorizontal: 10,
+                    paddingVertical: 6,
+                    opacity: unlocked ? 1 : 0.4,
+                  }}
+                  onPress={() =>
+                    void setAvatarSelection(selectedAvatarId, selectedAvatarColor, selectedHeadgear, vt)
+                  }
+                >
+                  <Text style={{ color: equipped ? COLORS.amber : COLORS.text, fontSize: 10.5, fontWeight: '800' }}>
+                    {unlocked ? vt : `🔒 ${vt}`}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>Ranks & Global Leaderboard</Text>
+          {leaderboard.length === 0 ? (
+            <Text style={styles.empty}>No ranked players yet — play a match to claim #1!</Text>
+          ) : (
+            leaderboard.slice(0, 10).map((row, idx) => (
+              <View key={row.userId} style={styles.listRow}>
+                <Text style={styles.listMain}>
+                  #{idx + 1} {row.displayName} · {row.rankTitle}
+                </Text>
+                <Text style={[styles.listMeta, { color: COLORS.amber }]}>
+                  {row.xp} XP · {row.winRate}%
+                </Text>
+              </View>
+            ))
+          )}
         </View>
 
         <View style={styles.card}>
@@ -120,15 +215,23 @@ export default function ProfileScreen() {
         </View>
 
         <View style={styles.card}>
-          <Text style={styles.sectionTitle}>Archetype Awards Earned</Text>
-          {!profileSummary || profileSummary.awardsEarned.length === 0 ? (
-            <Text style={styles.empty}>No awards unlocked yet.</Text>
+          <Text style={styles.sectionTitle}>Career Medals & Archetype Awards</Text>
+          {(!profileSummary ||
+            (profileSummary.awardsEarned.length === 0 && profileSummary.medals.length === 0)) ? (
+            <Text style={styles.empty}>No awards or medals unlocked yet.</Text>
           ) : (
-            profileSummary.awardsEarned.map((a, idx) => (
-              <Text key={`${a.matchId}_${idx}`} style={styles.awardLine}>
-                🏆 {a.title}
-              </Text>
-            ))
+            <>
+              {profileSummary.medals.map((medal) => (
+                <Text key={medal} style={[styles.awardLine, { color: COLORS.cyan }]}>
+                  🎖 {medal}
+                </Text>
+              ))}
+              {profileSummary.awardsEarned.map((a, idx) => (
+                <Text key={`${a.matchId}_${idx}`} style={styles.awardLine}>
+                  🏆 {a.title}
+                </Text>
+              ))}
+            </>
           )}
         </View>
 

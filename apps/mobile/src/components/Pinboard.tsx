@@ -8,11 +8,13 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import Svg, { Line } from 'react-native-svg';
 import {
   EMOTE_KINDS,
   FACILITY_GRAPH,
   type ClientMatchSnapshot,
   type ClueCard,
+  type ClueLink,
   type ClueReaction,
   type EmoteKind,
 } from '@deception/shared';
@@ -25,12 +27,18 @@ interface PinboardProps {
   chatMessages: ChatItem[];
   whisperMessages: ChatItem[];
   typingPlayers?: TypingItem[];
+  clueLinks?: ClueLink[];
   analystAudited: boolean;
   readyToVoteSent?: boolean;
   colorblindMode?: boolean;
   onShareClue: (clueId: string, redactField?: 'actor' | 'room' | 'timeWindow') => void;
   onForgeClue: (clueId: string, field: 'actor' | 'room', fakeValue: string) => void;
   onReactToClue: (clueId: string, reaction: ClueReaction) => void;
+  onLinkClues?: (
+    clueAId: string,
+    clueBId: string,
+    label: 'CONTRADICTS' | 'CORROBORATES'
+  ) => void;
   onAnalystAudit: (clueId: string) => void;
   onSendChat: (text: string) => void;
   onSendWhisper: (targetPlayerId: string, text: string) => void;
@@ -50,12 +58,14 @@ export function Pinboard({
   chatMessages,
   whisperMessages,
   typingPlayers = [],
+  clueLinks = [],
   analystAudited,
   readyToVoteSent = false,
   colorblindMode = false,
   onShareClue,
   onForgeClue,
   onReactToClue,
+  onLinkClues,
   onAnalystAudit,
   onSendChat,
   onSendWhisper,
@@ -81,6 +91,15 @@ export function Pinboard({
   const [selectedClue, setSelectedClue] = useState<ClueCard | null>(null);
   const [forgeField, setForgeField] = useState<'actor' | 'room'>('actor');
   const [forgeValue, setForgeValue] = useState('');
+
+  // Sprint 10B: Visual Red String Pinboard Linker + 2-Tap Quick-Chat tray
+  const [linkSourceId, setLinkSourceId] = useState<string | null>(null);
+  const [linkModeLabel, setLinkModeLabel] = useState<'CONTRADICTS' | 'CORROBORATES'>('CONTRADICTS');
+  const [showQuickChat, setShowQuickChat] = useState(false);
+  const [quickTargetPlayer, setQuickTargetPlayer] = useState<string>(
+    snapshot.publicPlayers.find((p) => p.playerId !== snapshot.myState.playerId)?.displayName ?? 'Player'
+  );
+  const [quickTargetRoom, setQuickTargetRoom] = useState<string>('POWER');
 
   const playerName = (pid?: string) => {
     if (!pid) return 'Unknown';
@@ -144,6 +163,85 @@ export function Pinboard({
           </View>
         </View>
         <ScrollView contentContainerStyle={styles.clueList}>
+          {/* Sprint 10B: Visual SVG "Red String" Detective Links */}
+          {clueLinks.length > 0 && (
+            <View
+              style={{
+                backgroundColor: 'rgba(15,23,42,0.88)',
+                borderWidth: 1,
+                borderColor: 'rgba(244,63,94,0.45)',
+                borderRadius: 10,
+                padding: 8,
+                gap: 4,
+              }}
+            >
+              <Text style={{ color: COLORS.crimson, fontSize: 9.5, fontWeight: '900', letterSpacing: 1 }}>
+                RED STRING LINKS ({clueLinks.length})
+              </Text>
+              {clueLinks.map((lnk) => {
+                const isRed = lnk.label === 'CONTRADICTS';
+                const strokeColor = isRed ? COLORS.crimson : COLORS.emerald;
+                const cA = snapshot.pinnedClues.find((c) => c.clueId === lnk.clueAId);
+                const cB = snapshot.pinnedClues.find((c) => c.clueId === lnk.clueBId);
+                return (
+                  <View key={lnk.linkId} style={{ gap: 2 }}>
+                    <Svg height={12} width="100%" viewBox="0 0 260 12">
+                      <Line
+                        x1="8"
+                        y1="6"
+                        x2="252"
+                        y2="6"
+                        stroke={strokeColor}
+                        strokeWidth={2.2}
+                        strokeDasharray={isRed ? '6,4' : undefined}
+                      />
+                    </Svg>
+                    <Text style={{ color: strokeColor, fontSize: 9.5, fontWeight: '800' }}>
+                      {isRed ? '✕ CONTRADICTS' : '✓ CORROBORATES'} ·{' '}
+                      {cA ? playerName(cA.provenance.sharedBy) : 'Clue A'} ↔{' '}
+                      {cB ? playerName(cB.provenance.sharedBy) : 'Clue B'} (by{' '}
+                      {playerName(lnk.createdBy)})
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+          )}
+          {linkSourceId && (
+            <View
+              style={{
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                backgroundColor: COLORS.crimsonBg,
+                borderWidth: 1,
+                borderColor: COLORS.crimson,
+                borderRadius: 8,
+                paddingHorizontal: 8,
+                paddingVertical: 4,
+              }}
+            >
+              <Text style={{ color: COLORS.crimson, fontSize: 10, fontWeight: '800' }}>
+                Tap a 2nd card to link ({linkModeLabel})
+              </Text>
+              <View style={{ flexDirection: 'row', gap: 6 }}>
+                <Pressable
+                  onPress={() =>
+                    setLinkModeLabel((m) => (m === 'CONTRADICTS' ? 'CORROBORATES' : 'CONTRADICTS'))
+                  }
+                >
+                  <Text style={{ color: COLORS.amber, fontSize: 10, fontWeight: '900' }}>
+                    {linkModeLabel === 'CONTRADICTS' ? 'RED' : 'GREEN'}
+                  </Text>
+                </Pressable>
+                <Pressable onPress={() => setLinkSourceId(null)}>
+                  <Text style={{ color: COLORS.textMuted, fontSize: 10, fontWeight: '800' }}>
+                    ✕
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          )}
           {snapshot.pinnedClues.length === 0 ? (
             <Text style={styles.emptyText}>
               No clues pinned yet. Open Case File below to share intelligence.
@@ -204,6 +302,33 @@ export function Pinboard({
                         onPress={() => onAnalystAudit(clue.clueId)}
                       >
                         <Text style={styles.auditBtnText}>AUDIT</Text>
+                      </Pressable>
+                    )}
+                    {onLinkClues && !snapshot.myState.isContained && snapshot.pinnedClues.length >= 2 && (
+                      <Pressable
+                        style={[
+                          styles.reactBtn,
+                          linkSourceId === clue.clueId && { borderColor: COLORS.crimson, backgroundColor: COLORS.crimsonBg },
+                        ]}
+                        onPress={() => {
+                          if (!linkSourceId) {
+                            setLinkSourceId(clue.clueId);
+                          } else if (linkSourceId === clue.clueId) {
+                            setLinkSourceId(null);
+                          } else {
+                            onLinkClues(linkSourceId, clue.clueId, linkModeLabel);
+                            setLinkSourceId(null);
+                          }
+                        }}
+                      >
+                        <Text
+                          style={[
+                            styles.reactText,
+                            linkSourceId === clue.clueId && { color: COLORS.crimson },
+                          ]}
+                        >
+                          {linkSourceId && linkSourceId !== clue.clueId ? '🔗 PAIR' : '🔗 LINK'}
+                        </Text>
                       </Pressable>
                     )}
                   </View>
@@ -339,7 +464,93 @@ export function Pinboard({
                 </View>
               ))}
             </ScrollView>
+            {/* Sprint 10B: Collapsible 2-Tap Quick-Chat Sentence Builder */}
+            {showQuickChat && !snapshot.myState.isContained && (
+              <View
+                style={{
+                  backgroundColor: 'rgba(15,23,42,0.94)',
+                  borderWidth: 1,
+                  borderColor: COLORS.cyan,
+                  borderRadius: 10,
+                  padding: 8,
+                  gap: 6,
+                }}
+              >
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 5 }}>
+                  {snapshot.publicPlayers
+                    .filter((p) => p.playerId !== snapshot.myState.playerId)
+                    .map((p) => (
+                      <Pressable
+                        key={p.playerId}
+                        style={[
+                          styles.targetChip,
+                          quickTargetPlayer === p.displayName && styles.targetChipActive,
+                        ]}
+                        onPress={() => setQuickTargetPlayer(p.displayName)}
+                      >
+                        <Text style={styles.targetChipText}>{p.displayName}</Text>
+                      </Pressable>
+                    ))}
+                </ScrollView>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 5 }}>
+                  {FACILITY_GRAPH.nodes.map((rm) => (
+                    <Pressable
+                      key={rm}
+                      style={[
+                        styles.targetChip,
+                        quickTargetRoom === rm && styles.targetChipActive,
+                      ]}
+                      onPress={() => setQuickTargetRoom(rm)}
+                    >
+                      <Text style={styles.targetChipText}>{rm}</Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
+                  {[
+                    `I saw ${quickTargetPlayer} in ${quickTargetRoom}`,
+                    `I vouch for ${quickTargetPlayer}`,
+                    `${quickTargetPlayer} was near ${quickTargetRoom} sabotage`,
+                    `Check ${quickTargetPlayer}'s card — it's forged!`,
+                    `Let's skip this round.`,
+                  ].map((tmpl) => (
+                    <Pressable
+                      key={tmpl}
+                      style={{
+                        borderWidth: 1,
+                        borderColor: 'rgba(34,211,238,0.4)',
+                        backgroundColor: COLORS.cyanBg,
+                        borderRadius: 7,
+                        paddingHorizontal: 7,
+                        paddingVertical: 4,
+                      }}
+                      onPress={() => {
+                        onSendChat(tmpl);
+                        setShowQuickChat(false);
+                      }}
+                    >
+                      <Text style={{ color: COLORS.cyan, fontSize: 10, fontWeight: '700' }}>
+                        {tmpl}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+            )}
             <View style={styles.inputRow}>
+              <Pressable
+                style={{
+                  borderWidth: 1,
+                  borderColor: showQuickChat ? COLORS.cyan : COLORS.glassBorder,
+                  backgroundColor: showQuickChat ? COLORS.cyanBg : 'rgba(15,23,42,0.85)',
+                  borderRadius: 10,
+                  paddingHorizontal: 8,
+                  justifyContent: 'center',
+                }}
+                onPress={() => setShowQuickChat((v) => !v)}
+              >
+                <Text style={{ color: COLORS.cyan, fontSize: 12, fontWeight: '900' }}>⚡</Text>
+              </Pressable>
               <TextInput
                 style={styles.input}
                 placeholder="Discuss evidence..."
@@ -403,7 +614,93 @@ export function Pinboard({
                 </View>
               ))}
             </ScrollView>
+            {/* Sprint 10B: Collapsible 2-Tap Quick-Chat Sentence Builder */}
+            {showQuickChat && !snapshot.myState.isContained && (
+              <View
+                style={{
+                  backgroundColor: 'rgba(15,23,42,0.94)',
+                  borderWidth: 1,
+                  borderColor: COLORS.cyan,
+                  borderRadius: 10,
+                  padding: 8,
+                  gap: 6,
+                }}
+              >
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 5 }}>
+                  {snapshot.publicPlayers
+                    .filter((p) => p.playerId !== snapshot.myState.playerId)
+                    .map((p) => (
+                      <Pressable
+                        key={p.playerId}
+                        style={[
+                          styles.targetChip,
+                          quickTargetPlayer === p.displayName && styles.targetChipActive,
+                        ]}
+                        onPress={() => setQuickTargetPlayer(p.displayName)}
+                      >
+                        <Text style={styles.targetChipText}>{p.displayName}</Text>
+                      </Pressable>
+                    ))}
+                </ScrollView>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 5 }}>
+                  {FACILITY_GRAPH.nodes.map((rm) => (
+                    <Pressable
+                      key={rm}
+                      style={[
+                        styles.targetChip,
+                        quickTargetRoom === rm && styles.targetChipActive,
+                      ]}
+                      onPress={() => setQuickTargetRoom(rm)}
+                    >
+                      <Text style={styles.targetChipText}>{rm}</Text>
+                    </Pressable>
+                  ))}
+                </ScrollView>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
+                  {[
+                    `I saw ${quickTargetPlayer} in ${quickTargetRoom}`,
+                    `I vouch for ${quickTargetPlayer}`,
+                    `${quickTargetPlayer} was near ${quickTargetRoom} sabotage`,
+                    `Check ${quickTargetPlayer}'s card — it's forged!`,
+                    `Let's skip this round.`,
+                  ].map((tmpl) => (
+                    <Pressable
+                      key={tmpl}
+                      style={{
+                        borderWidth: 1,
+                        borderColor: 'rgba(34,211,238,0.4)',
+                        backgroundColor: COLORS.cyanBg,
+                        borderRadius: 7,
+                        paddingHorizontal: 7,
+                        paddingVertical: 4,
+                      }}
+                      onPress={() => {
+                        onSendChat(tmpl);
+                        setShowQuickChat(false);
+                      }}
+                    >
+                      <Text style={{ color: COLORS.cyan, fontSize: 10, fontWeight: '700' }}>
+                        {tmpl}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+            )}
             <View style={styles.inputRow}>
+              <Pressable
+                style={{
+                  borderWidth: 1,
+                  borderColor: showQuickChat ? COLORS.cyan : COLORS.glassBorder,
+                  backgroundColor: showQuickChat ? COLORS.cyanBg : 'rgba(15,23,42,0.85)',
+                  borderRadius: 10,
+                  paddingHorizontal: 8,
+                  justifyContent: 'center',
+                }}
+                onPress={() => setShowQuickChat((v) => !v)}
+              >
+                <Text style={{ color: COLORS.cyan, fontSize: 12, fontWeight: '900' }}>⚡</Text>
+              </Pressable>
               <TextInput
                 style={styles.input}
                 placeholder="Private whisper..."

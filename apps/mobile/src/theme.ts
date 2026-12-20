@@ -48,6 +48,11 @@ export const ROLE_INFO: Record<RoleId, { label: string; ability: string; accent:
     ability: 'Once per match, Audit a pinned Clue Card to expose forgery.',
     accent: COLORS.violet,
   },
+  TECHNICIAN: {
+    label: 'Technician',
+    ability: 'Walk to CONTROL desk to inspect the last 3 real D1–D8 sensor door crossings.',
+    accent: '#38BDF8',
+  },
   SABOTEUR: {
     label: 'Saboteur',
     ability: 'Trigger Sabotages & spend Forge Charges (Round 2+) to falsify clues.',

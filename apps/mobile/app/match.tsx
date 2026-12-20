@@ -24,6 +24,7 @@ import { RoleBriefingModal } from '../src/components/RoleBriefingModal';
 import { VotingOverlay } from '../src/components/VotingOverlay';
 import { useMatchStore } from '../src/store/matchStore';
 import { COLORS, ROLE_INFO, clueBadgeStyle, formatCountdown } from '../src/theme';
+import { setAmbientMood } from '../src/utils/feedback';
 
 export default function MatchScreen() {
   const router = useRouter();
@@ -50,13 +51,20 @@ export default function MatchScreen() {
     activeCctvRooms,
     watchingCctvRoom,
     arenaShards,
+    clueLinks,
+    techDoorLogs,
     selectedAvatarColor,
+    selectedHeadgear,
+    selectedVisorTint,
     cameraMode,
     setCameraMode,
     toggleCctv,
     callEmergencyMeeting,
     useVent,
     scanShard,
+    requestTechDoorLogs,
+    clearTechDoorLogs,
+    linkClues,
     clearError,
     clearAlert,
     toggleSoundMuted,
@@ -95,11 +103,13 @@ export default function MatchScreen() {
   const [proximity, setProximity] = useState<{
     nearEmergencyButton: boolean;
     nearCctvConsole: boolean;
+    nearTechDesk: boolean;
     nearbyVent: VentLocation3D | null;
     nearbyShard: DataShard3D | null;
   }>({
     nearEmergencyButton: false,
     nearCctvConsole: false,
+    nearTechDesk: false,
     nearbyVent: null,
     nearbyShard: null,
   });
@@ -115,6 +125,19 @@ export default function MatchScreen() {
     setBriefingOrbitActive(false);
     return undefined;
   }, [snapshot?.phase]);
+
+  // Sprint 10B: Adaptive ambient facility audio (CALM vs TENSION on sabotage or final 15s Voting)
+  useEffect(() => {
+    if (!snapshot || snapshot.phase === 'ENDED' || snapshot.phase === 'LOBBY') {
+      setAmbientMood('OFF', soundMuted);
+      return () => setAmbientMood('OFF', true);
+    }
+    const sabNow = snapshot.activeSabotages.some((s) => s.endsAtMs > nowMs);
+    const voteUrgent =
+      snapshot.phase === 'VOTING' && snapshot.phaseEndsAtMs - nowMs <= 15_000;
+    setAmbientMood(sabNow || voteUrgent ? 'TENSION' : 'CALM', soundMuted);
+    return undefined;
+  }, [snapshot?.phase, snapshot?.activeSabotages, snapshot?.phaseEndsAtMs, soundMuted, nowMs]);
 
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 250);
@@ -191,6 +214,8 @@ export default function MatchScreen() {
           localPlayerId={snapshot.myState.playerId}
           localDisplayName={myName}
           localColor={myColor}
+          localHeadgear={myPub?.headgear ?? selectedHeadgear}
+          localVisorTint={myPub?.visorTint ?? selectedVisorTint}
           initialRoom={snapshot.myState.currentRoom}
           mapId={snapshot.mapId}
           localContained={snapshot.myState.isContained}
@@ -433,6 +458,18 @@ export default function MatchScreen() {
           )}
 
           {!watchingCctvRoom &&
+            !snapshot.myState.isContained &&
+            snapshot.myState.role === 'TECHNICIAN' &&
+            proximity.nearTechDesk && (
+              <Pressable
+                style={styles.shardBtn}
+                onPress={requestTechDoorLogs}
+              >
+                <Text style={styles.shardBtnText}>📋 DOOR LOGS</Text>
+              </Pressable>
+            )}
+
+          {!watchingCctvRoom &&
             isSab &&
             proximity.nearbyVent &&
             ventReady && (
@@ -504,6 +541,25 @@ export default function MatchScreen() {
 
         <PhaseBanner phase={snapshot.phase} round={snapshot.round} />
         <FloatingEmotes items={floatingEmotes} />
+
+        {/* Technician Private Door Logs Overlay */}
+        {techDoorLogs && (
+          <Pressable style={styles.techModalWrap} onPress={clearTechDoorLogs}>
+            <View style={styles.techModalCard}>
+              <Text style={styles.techModalTitle}>📋 SENSOR DOOR LOGS (LAST 3)</Text>
+              {techDoorLogs.length === 0 ? (
+                <Text style={styles.mutedSmall}>No door crossings recorded yet.</Text>
+              ) : (
+                techDoorLogs.map((entry, idx) => (
+                  <Text key={`${entry.doorId}_${idx}`} style={styles.techLogLine}>
+                    • {entry.doorId} → {entry.roomId}: {entry.actorName} ({entry.timeWindow})
+                  </Text>
+                ))
+              )}
+              <Text style={styles.mutedSmall}>Tap anywhere to close</Text>
+            </View>
+          </Pressable>
+        )}
 
         <MissionModal
           visible={activeMission !== null}
@@ -696,12 +752,14 @@ export default function MatchScreen() {
               chatMessages={chatMessages}
               whisperMessages={whisperMessages}
               typingPlayers={typingPlayers}
+              clueLinks={clueLinks}
               analystAudited={analystAudited}
               readyToVoteSent={readyToVoteSent}
               colorblindMode={colorblindMode}
               onShareClue={shareClue}
               onForgeClue={forgeClue}
               onReactToClue={reactToClue}
+              onLinkClues={linkClues}
               onAnalystAudit={analystAudit}
               onSendChat={sendChat}
               onSendWhisper={sendWhisper}
@@ -769,6 +827,25 @@ export default function MatchScreen() {
 
         <PhaseBanner phase={snapshot.phase} round={snapshot.round} />
         <FloatingEmotes items={floatingEmotes} />
+
+        {/* Technician Private Door Logs Overlay */}
+        {techDoorLogs && (
+          <Pressable style={styles.techModalWrap} onPress={clearTechDoorLogs}>
+            <View style={styles.techModalCard}>
+              <Text style={styles.techModalTitle}>📋 SENSOR DOOR LOGS (LAST 3)</Text>
+              {techDoorLogs.length === 0 ? (
+                <Text style={styles.mutedSmall}>No door crossings recorded yet.</Text>
+              ) : (
+                techDoorLogs.map((entry, idx) => (
+                  <Text key={`${entry.doorId}_${idx}`} style={styles.techLogLine}>
+                    • {entry.doorId} → {entry.roomId}: {entry.actorName} ({entry.timeWindow})
+                  </Text>
+                ))
+              )}
+              <Text style={styles.mutedSmall}>Tap anywhere to close</Text>
+            </View>
+          </Pressable>
+        )}
 
         <MissionModal
           visible={activeMission !== null}
@@ -1084,4 +1161,26 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   ventBtnText: { color: COLORS.amber, fontWeight: '900', fontSize: 10.5 },
+  techModalWrap: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(2,6,23,0.72)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+  },
+  techModalCard: {
+    width: '100%',
+    backgroundColor: COLORS.glassStrong,
+    borderWidth: 1.5,
+    borderColor: '#38BDF8',
+    borderRadius: 16,
+    padding: 18,
+    gap: 8,
+  },
+  techModalTitle: { color: '#38BDF8', fontSize: 13, fontWeight: '900', letterSpacing: 1 },
+  techLogLine: { color: COLORS.text, fontSize: 13, fontWeight: '700' },
 });

@@ -9,8 +9,10 @@ import {
   BotDifficultySchema,
   ChaosPresetSchema,
   ClientEventSchemas,
+  CosmeticHeadgearSchema,
   MapIdSchema,
   RoomVisibilitySchema,
+  VisorTintSchema,
   type ClientToServerEvents,
   type ServerToClientEvents,
 } from '@deception/shared';
@@ -50,6 +52,12 @@ const JoinRoomSchema = z.object({
 const AvatarUpdateSchema = z.object({
   avatarId: AvatarIdSchema,
   avatarColor: AvatarColorSchema,
+  headgear: CosmeticHeadgearSchema.optional(),
+  visorTint: VisorTintSchema.optional(),
+});
+
+const WildcardsUpdateSchema = z.object({
+  enabled: z.boolean(),
 });
 
 const ReadySchema = z.object({
@@ -242,6 +250,9 @@ export async function createDeceptionServer(
       if (ev.type === 'EMERGENCY_MEETING_CALLED') {
         io.to(roomChannel).emit('arena:cctv_status', { activeCams: [] });
       }
+      if (ev.type === 'CLUE_LINKED') {
+        io.to(roomChannel).emit('pinboard:links_updated', room.engine.getClueLinks());
+      }
       if (ev.type === 'PHASE_CHANGED' && ev.data?.phase !== 'MISSION') {
         io.to(roomChannel).emit('arena:cctv_status', { activeCams: [] });
       }
@@ -418,6 +429,15 @@ export async function createDeceptionServer(
   // --- Online Quick-Play Matchmaking & Public Lobbies ---
   app.get('/api/rooms/public', (_req, res) => {
     res.json({ rooms: roomService.listPublicRooms() });
+  });
+
+  app.get('/api/leaderboard', async (_req, res) => {
+    try {
+      const entries = await eventStore.getLeaderboard(25);
+      res.json({ leaderboard: entries });
+    } catch (err) {
+      res.status(500).json({ error: 'LEADERBOARD_ERROR', message: String(err) });
+    }
   });
 
   app.post('/api/matchmaking/quick-play', async (req, res) => {
@@ -597,7 +617,7 @@ export async function createDeceptionServer(
     }
   });
 
-  app.post('/rooms/:code/avatar', (req, res) => {
+  app.post('/rooms/:code/avatar', async (req, res) => {
     const auth = requireGuestAuth(req, res);
     if (!auth) return;
     const parsed = AvatarUpdateSchema.safeParse(req.body);
@@ -606,11 +626,45 @@ export async function createDeceptionServer(
       return;
     }
     try {
+      let headgear = parsed.data.headgear;
+      let visorTint = parsed.data.visorTint;
+      if (headgear !== undefined || visorTint !== undefined) {
+        const saved = await eventStore.setUserCosmetics(
+          auth.userId,
+          headgear ?? 'NONE',
+          visorTint ?? 'CYAN'
+        );
+        headgear = saved.headgear;
+        visorTint = saved.visorTint;
+      }
       const room = roomService.setAvatar(
         String(req.params.code),
         auth.userId,
         parsed.data.avatarId,
-        parsed.data.avatarColor
+        parsed.data.avatarColor,
+        headgear,
+        visorTint
+      );
+      emitLobbyUpdate(room);
+      res.json({ room: roomService.toPublicLobby(room) });
+    } catch (err) {
+      sendRoomError(res, err);
+    }
+  });
+
+  app.post('/rooms/:code/wildcards', (req, res) => {
+    const auth = requireGuestAuth(req, res);
+    if (!auth) return;
+    const parsed = WildcardsUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
+      return;
+    }
+    try {
+      const room = roomService.setWildcardsEnabled(
+        String(req.params.code),
+        auth.userId,
+        parsed.data.enabled
       );
       emitLobbyUpdate(room);
       res.json({ room: roomService.toPublicLobby(room) });
@@ -1267,6 +1321,80 @@ export async function createDeceptionServer(
         if (res.clue) {
           socket.emit('clue:received', res.clue);
         }
+        handleRoomEvents(room, res.events);
+      }
+    });
+
+    socket.on('action:tech_logs', (raw) => {
+      const p = guardPacket(
+        'action:tech_logs',
+        ClientEventSchemas['action:tech_logs'],
+        raw
+      );
+      if (!p) return;
+      const room = session.roomCode
+        ? roomService.getRoomByCode(session.roomCode)
+        : roomService.getRoomForUser(session.userId);
+      if (!room || !room.engine) {
+        socket.emit('match:error', {
+          clientActionId: p.clientActionId,
+          code: 'NO_ACTIVE_MATCH',
+          message: 'No active match',
+        });
+        return;
+      }
+      const res = room.engine.getTechDoorLogs(session.userId, p.clientActionId);
+      if (!res.ok) {
+        socket.emit('match:error', {
+          clientActionId: p.clientActionId,
+          code: res.errorCode ?? 'FORBIDDEN',
+          message: res.errorMessage ?? 'Unable to read door logs',
+        });
+        return;
+      }
+      if (res.logs) {
+        socket.emit('tech:door_logs', res.logs);
+      }
+    });
+
+    socket.on('pinboard:link_clues', (raw) => {
+      const p = guardPacket(
+        'pinboard:link_clues',
+        ClientEventSchemas['pinboard:link_clues'],
+        raw
+      );
+      if (!p) return;
+      const room = session.roomCode
+        ? roomService.getRoomByCode(session.roomCode)
+        : roomService.getRoomForUser(session.userId);
+      if (!room || !room.engine) {
+        socket.emit('match:error', {
+          clientActionId: p.clientActionId,
+          code: 'NO_ACTIVE_MATCH',
+          message: 'No active match',
+        });
+        return;
+      }
+      const res = room.engine.linkClues(
+        session.userId,
+        p.clueAId,
+        p.clueBId,
+        p.label,
+        p.clientActionId
+      );
+      if (!res.ok) {
+        socket.emit('match:error', {
+          clientActionId: p.clientActionId,
+          code: res.errorCode ?? 'INVALID_LINK',
+          message: res.errorMessage ?? 'Could not link clues',
+        });
+        return;
+      }
+      if (res.links) {
+        io.to(`room:${room.roomCode}`).emit('pinboard:links_updated', res.links);
+      }
+      if (res.events.length > 0) {
+        void roomService.syncPersistence(room);
         handleRoomEvents(room, res.events);
       }
     });

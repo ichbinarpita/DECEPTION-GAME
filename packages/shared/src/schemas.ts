@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { FACILITY_GRAPH } from './facilityGraph.js';
-import { AVATAR_IDS, EMOTE_KINDS } from './types.js';
+import { AVATAR_IDS, COSMETIC_HEADGEAR_IDS, EMOTE_KINDS, VISOR_TINT_IDS } from './types.js';
 
 export const RoomIdSchema = z.enum(FACILITY_GRAPH.nodes);
 
@@ -31,6 +31,7 @@ export const RoleIdSchema = z.enum([
   'SECURITY',
   'MEDIC',
   'ANALYST',
+  'TECHNICIAN',
   'SABOTEUR',
   'WHISTLEBLOWER',
   'SCAPEGOAT',
@@ -138,6 +139,8 @@ export const BotDifficultySchema = z.enum(['CASUAL', 'SHARP']);
 export const RoomVisibilitySchema = z.enum(['PRIVATE', 'PUBLIC']);
 export const AvatarIdSchema = z.enum(AVATAR_IDS);
 export const AvatarColorSchema = z.string().regex(/^#[0-9A-Fa-f]{6}$/);
+export const CosmeticHeadgearSchema = z.enum(COSMETIC_HEADGEAR_IDS);
+export const VisorTintSchema = z.enum(VISOR_TINT_IDS);
 export const EmoteKindSchema = z.enum(EMOTE_KINDS);
 
 export const ChatEmoteSchema = z.object({
@@ -176,6 +179,17 @@ export const ActionScanShardSchema = z.object({
   shardId: IdSchema,
 });
 
+export const ActionTechLogsSchema = z.object({
+  clientActionId: ClientActionIdSchema,
+});
+
+export const PinboardLinkCluesSchema = z.object({
+  clientActionId: ClientActionIdSchema,
+  clueAId: IdSchema,
+  clueBId: IdSchema,
+  label: z.enum(['CONTRADICTS', 'CORROBORATES']),
+});
+
 export const ClientEventSchemas = {
   'room:reconnect': RoomReconnectSchema,
   'action:move': ActionMoveSchema,
@@ -198,4 +212,6 @@ export const ClientEventSchemas = {
   'action:emergency_meeting': ActionEmergencyMeetingSchema,
   'action:vent': ActionVentSchema,
   'action:scan_shard': ActionScanShardSchema,
+  'action:tech_logs': ActionTechLogsSchema,
+  'pinboard:link_clues': PinboardLinkCluesSchema,
 } as const;

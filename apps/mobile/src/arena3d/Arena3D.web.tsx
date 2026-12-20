@@ -4,11 +4,13 @@ import * as THREE from 'three';
 import {
   ARENA_PHYSICS,
   type ArenaPlayerPosition,
+  type CosmeticHeadgearId,
   type DataShard3D,
   type MapId,
   type MissionTerminal3D,
   type RoomId,
   type VentLocation3D,
+  type VisorTintId,
 } from '@deception/shared';
 import {
   FacilityScene3D,
@@ -23,6 +25,8 @@ export interface Arena3DProps {
   localPlayerId: string;
   localDisplayName?: string;
   localColor: string;
+  localHeadgear?: CosmeticHeadgearId;
+  localVisorTint?: VisorTintId;
   initialRoom: RoomId;
   mapId?: MapId;
   localContained: boolean;
@@ -48,6 +52,7 @@ export interface Arena3DProps {
   onProximityChange?: (prox: {
     nearEmergencyButton: boolean;
     nearCctvConsole: boolean;
+    nearTechDesk: boolean;
     nearbyVent: VentLocation3D | null;
     nearbyShard: DataShard3D | null;
   }) => void;
@@ -61,6 +66,8 @@ export function Arena3D({
   localPlayerId,
   localDisplayName = 'You',
   localColor,
+  localHeadgear = 'NONE',
+  localVisorTint = 'CYAN',
   initialRoom,
   mapId = 'LAST_FACILITY',
   localContained,
@@ -169,7 +176,9 @@ export function Arena3D({
       initialRoom,
       width / Math.max(1, height),
       localDisplayName,
-      mapId
+      mapId,
+      localHeadgear,
+      localVisorTint
     );
     sceneRef.current = controller;
 
@@ -241,6 +250,7 @@ export function Arena3D({
         props.onProximityChange?.({
           nearEmergencyButton: result.nearEmergencyButton,
           nearCctvConsole: result.nearCctvConsole,
+          nearTechDesk: result.nearTechDesk,
           nearbyVent: result.nearbyVent,
           nearbyShard: result.nearbyShard,
         });
@@ -269,7 +279,7 @@ export function Arena3D({
         container.removeChild(canvas);
       }
     };
-  }, [localPlayerId, localDisplayName, localColor, initialRoom, mapId]);
+  }, [localPlayerId, localDisplayName, localColor, initialRoom, mapId, localHeadgear, localVisorTint]);
 
   return (
     <View style={[styles.container, fullScreen && styles.fullScreen]}>
