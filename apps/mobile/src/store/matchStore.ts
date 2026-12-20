@@ -3,6 +3,7 @@ import Constants from 'expo-constants';
 import { create } from 'zustand';
 import { io, type Socket } from 'socket.io-client';
 import type {
+  ArenaPlayerPosition,
   AvatarId,
   BotDifficulty,
   ChaosPreset,
@@ -142,6 +143,7 @@ interface MatchStoreState {
   latestTicker: TickerItem | null;
   floatingEmotes: FloatingEmoteItem[];
   typingPlayers: TypingItem[];
+  arenaPositions: ArenaPlayerPosition[];
 
   setServerUrl: (url: string) => void;
   clearError: () => void;
@@ -152,6 +154,7 @@ interface MatchStoreState {
   blockUser: (userId: string) => void;
   sendEmote: (emote: EmoteKind) => void;
   sendTyping: (activity: string, isActive: boolean) => void;
+  sendArenaPosition: (p: { x: number; z: number; yaw: number; moving: boolean }) => void;
 
   loginGuest: (displayName: string) => Promise<boolean>;
   createRoom: (preset?: ChaosPreset) => Promise<boolean>;
@@ -276,6 +279,7 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
     latestTicker: null,
     floatingEmotes: [],
     typingPlayers: [],
+    arenaPositions: [],
 
     setServerUrl: (url) => set({ serverUrl: url }),
     clearError: () => set({ errorBanner: null }),
@@ -761,6 +765,10 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
         }
       });
 
+      socket.on('arena:positions', (positions) => {
+        set({ arenaPositions: positions });
+      });
+
       socket.on('chat:broadcast', (msg) => {
         if (get().blockedUserIds.includes(msg.senderId)) return;
         set((state) => ({
@@ -968,6 +976,10 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
 
     sendTyping: (activity, isActive) => {
       activeSocket?.emit('chat:typing', { activity, isActive });
+    },
+
+    sendArenaPosition: (p) => {
+      activeSocket?.emit('arena:move_pos', p);
     },
   };
 });

@@ -106,6 +106,11 @@ export function generateDailyCase(caseDate = getTodayUtcDate()): {
         analystAuditUsed: false,
         securityChosenDoor: doorId,
         exposedForgeriesCount: 0,
+        posX: 0,
+        posZ: 0,
+        yaw: 0,
+        moving: false,
+        lastPosUpdateMs: startMs,
       },
     ])
   );

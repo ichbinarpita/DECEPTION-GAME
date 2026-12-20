@@ -1,8 +1,12 @@
 import {
+  ARENA_PHYSICS,
   FACILITY_GRAPH,
+  MISSION_TERMINALS_3D,
+  ROOM_LAYOUTS_3D,
   ROOM_MISSIONS,
   areRoomsAdjacent,
   findShortestPath,
+  getCorridorWaypoints3D,
   getDoorBetween,
   type BotDifficulty,
   type ClientMatchSnapshot,
@@ -55,6 +59,14 @@ interface BotRuntimeState {
 
   // Reactive defense cooldown (avoid spam when multiple players doubt same card)
   defendedClueKeys: Set<string>;
+
+  // Smooth 3D corridor waypoint walking state
+  waypoints3D: Array<{ x: number; z: number }>;
+  posX: number;
+  posZ: number;
+  yaw: number;
+  lastWalkStepMs: number;
+  pauseUntilMs: number;
 }
 
 export interface BotSideChannel {
@@ -175,6 +187,12 @@ export class LiveBotManager {
         voteAtMs: 0,
         votedInRound: -1,
         defendedClueKeys: new Set(),
+        waypoints3D: [],
+        posX: ROOM_LAYOUTS_3D[snap.myState.currentRoom].center.x,
+        posZ: ROOM_LAYOUTS_3D[snap.myState.currentRoom].center.z,
+        yaw: 0,
+        lastWalkStepMs: 0,
+        pauseUntilMs: 0,
       });
     }
     this.botsByMatch.set(matchId, botMap);
@@ -381,10 +399,71 @@ export class LiveBotManager {
     difficulty: BotDifficulty,
     nowMs: number
   ): EngineDomainEvent[] {
-    if (bot.nextMissionAtMs === 0) {
-      bot.nextMissionAtMs = nowMs + bot.rng.int(2_000, 6_000);
+    // Sync initial 3D coordinates from engine on first tick
+    if (bot.lastWalkStepMs === 0) {
+      bot.lastWalkStepMs = nowMs;
+      const myPos = engine
+        .getVisiblePositionsForPlayer(bot.botId)
+        .find((p) => p.playerId === bot.botId);
+      if (myPos) {
+        bot.posX = myPos.x;
+        bot.posZ = myPos.z;
+      }
     }
-    if (nowMs < bot.nextMissionAtMs) return [];
+
+    const dtSec = Math.max(0.016, Math.min(0.4, (nowMs - bot.lastWalkStepMs) / 1000));
+    bot.lastWalkStepMs = nowMs;
+
+    const events: EngineDomainEvent[] = [];
+
+    // Smooth 3D waypoint walking along corridors every tick (even between task pauses!)
+    if (!snap.myState.isContained && nowMs >= bot.pauseUntilMs) {
+      if (bot.waypoints3D.length > 0) {
+        const nextWp = bot.waypoints3D[0]!;
+        const dx = nextWp.x - bot.posX;
+        const dz = nextWp.z - bot.posZ;
+        const dist = Math.hypot(dx, dz);
+        const step = ARENA_PHYSICS.botSpeedUnitsPerSec * dtSec;
+        if (dist <= Math.max(0.35, step)) {
+          bot.posX = nextWp.x;
+          bot.posZ = nextWp.z;
+          bot.waypoints3D.shift();
+          // Pause briefly at terminals when arriving
+          if (bot.waypoints3D.length === 0) {
+            bot.pauseUntilMs = nowMs + bot.rng.int(2_200, 4_500);
+          }
+        } else {
+          const dirX = dx / dist;
+          const dirZ = dz / dist;
+          bot.yaw = Math.atan2(dirX, dirZ);
+          bot.posX += dirX * step;
+          bot.posZ += dirZ * step;
+        }
+        const moveRes = engine.movePosition3D(
+          bot.botId,
+          bot.posX,
+          bot.posZ,
+          bot.yaw,
+          bot.waypoints3D.length > 0,
+          nowMs
+        );
+        bot.posX = moveRes.x;
+        bot.posZ = moveRes.z;
+        events.push(...moveRes.events);
+        if (moveRes.events.some((e) => e.type === 'TRANSIT_COMPLETED')) {
+          const dId = moveRes.events.find((e) => e.type === 'TRANSIT_COMPLETED')?.data
+            ?.doorId as string | undefined;
+          if (dId) {
+            bot.lastDoorCrossed = { doorId: dId, room: moveRes.roomId };
+          }
+        }
+      }
+    }
+
+    if (bot.nextMissionAtMs === 0) {
+      bot.nextMissionAtMs = nowMs + bot.rng.int(1_200, 3_500);
+    }
+    if (nowMs < bot.nextMissionAtMs) return events;
 
     // Contained bot uses Diagnostic Ping once per round
     if (snap.myState.isContained) {
@@ -392,18 +471,18 @@ export class LiveBotManager {
         const room = bot.rng.pick(FACILITY_GRAPH.nodes);
         const res = engine.diagnosticPing(bot.botId, room, nextActionId(bot, 'ping'));
         bot.nextMissionAtMs = nowMs + 15_000;
-        return res.events;
+        events.push(...res.events);
+        return events;
       }
       bot.nextMissionAtMs = nowMs + 12_000;
-      return [];
+      return events;
     }
 
-    if (snap.myState.transitTargetRoom !== null) {
-      bot.nextMissionAtMs = (snap.myState.transitEndsAtMs ?? nowMs + 1_500) + 500;
-      return [];
+    // Wait while still walking waypoints to destination
+    if (bot.waypoints3D.length > 0) {
+      bot.nextMissionAtMs = nowMs + 1_500;
+      return events;
     }
-
-    const events: EngineDomainEvent[] = [];
 
     // Saboteur actions
     if (snap.myState.team === 'SABOTEUR' && snap.myState.disruptionEnergy !== undefined) {
@@ -439,12 +518,12 @@ export class LiveBotManager {
           nextActionId(bot, 'fake_task')
         );
         events.push(...res.events);
-        bot.nextMissionAtMs = nowMs + bot.rng.int(7_000, 14_000);
+        bot.nextMissionAtMs = nowMs + bot.rng.int(6_000, 11_000);
         return events;
       }
     }
 
-    // Crew task submission (realistic pacing)
+    // Crew task submission when paused at room terminal
     if (snap.myState.team === 'CREW' && bot.lastTaskRound !== snap.round) {
       const assigned = snap.myState.assignedMissionIds[snap.round - 1];
       const desiredRoom = assigned ? roomForMission(assigned) : snap.myState.currentRoom;
@@ -460,13 +539,13 @@ export class LiveBotManager {
         if (res.ok) {
           bot.lastTaskRound = snap.round;
           events.push(...res.events);
-          bot.nextMissionAtMs = nowMs + bot.rng.int(8_000, 14_000);
+          bot.nextMissionAtMs = nowMs + bot.rng.int(6_000, 10_000);
           return events;
         }
       }
     }
 
-    // Move along an adjacent corridor every 6–14s
+    // Queue next 3D corridor waypoint path to an adjacent room + terminal
     const assignedTarget = snap.myState.assignedMissionIds[snap.round - 1];
     const desiredRoom =
       bot.lastTaskRound !== snap.round && assignedTarget
@@ -476,19 +555,21 @@ export class LiveBotManager {
     const neighbors = FACILITY_GRAPH.nodes.filter((r) =>
       areRoomsAdjacent(snap.myState.currentRoom, r)
     );
-    const targetRoom = path[0] ?? (neighbors.length > 0 ? bot.rng.pick(neighbors) : null);
+    const nextRoom = path[0] ?? (neighbors.length > 0 ? bot.rng.pick(neighbors) : null);
 
-    if (targetRoom) {
-      const doorId = getDoorBetween(snap.myState.currentRoom, targetRoom);
-      const res = engine.move(bot.botId, targetRoom, nextActionId(bot, 'mv'));
-      if (res.ok) {
-        if (doorId) {
-          bot.lastDoorCrossed = { doorId, room: targetRoom };
-        }
-        events.push(...res.events);
+    if (nextRoom) {
+      const wps = [...getCorridorWaypoints3D(snap.myState.currentRoom, nextRoom)];
+      const terminal = MISSION_TERMINALS_3D.find((t) => t.roomId === nextRoom);
+      if (terminal) {
+        wps.push({ x: terminal.x, z: terminal.z + (terminal.z > 0 ? -1.4 : 1.4) });
+      }
+      bot.waypoints3D = wps;
+      const dId = getDoorBetween(snap.myState.currentRoom, nextRoom);
+      if (dId) {
+        bot.lastDoorCrossed = { doorId: dId, room: nextRoom };
       }
     }
-    bot.nextMissionAtMs = nowMs + bot.rng.int(6_000, 14_000);
+    bot.nextMissionAtMs = nowMs + bot.rng.int(4_000, 8_000);
     return events;
   }
 

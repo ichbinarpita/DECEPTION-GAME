@@ -40,6 +40,11 @@ export interface ServerPlayerState {
   analystAuditUsed: boolean;
   securityChosenDoor: string | null;
   exposedForgeriesCount: number; // Tracks Whistleblower objective
+  posX: number;
+  posZ: number;
+  yaw: number;
+  moving: boolean;
+  lastPosUpdateMs: number;
 }
 
 export interface ActiveSabotage {

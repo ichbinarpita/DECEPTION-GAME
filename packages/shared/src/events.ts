@@ -10,6 +10,7 @@ import type {
   SabotageKind,
   TruthTimelinePayload,
 } from './types.js';
+import type { ArenaPlayerPosition } from './facilityLayout3D.js';
 
 export type BotDifficulty = 'CASUAL' | 'SHARP';
 
@@ -77,11 +78,13 @@ export interface ClientToServerEvents {
   'discussion:ready_to_vote': (p: { clientActionId: string }) => void;
   'chat:emote': (p: { clientActionId: string; emote: EmoteKind }) => void;
   'chat:typing': (p: { activity: string; isActive: boolean }) => void;
+  'arena:move_pos': (p: { x: number; z: number; yaw: number; moving: boolean }) => void;
 }
 
 export interface ServerToClientEvents {
   'lobby:updated': (lobby: PublicLobbySnapshot) => void;
   'match:snapshot': (snapshot: ClientMatchSnapshot) => void;
+  'arena:positions': (positions: ArenaPlayerPosition[]) => void;
   'match:phase_change': (p: { phase: Phase; round: number; endsAtMs: number }) => void;
   'match:ticker': (p: {
     id: string;

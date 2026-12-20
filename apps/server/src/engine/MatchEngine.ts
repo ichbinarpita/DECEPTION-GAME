@@ -1,11 +1,17 @@
 import {
+  ARENA_PHYSICS,
   AVATAR_COLORS,
   AVATAR_IDS,
   FACILITY_GRAPH,
   ROLE_TO_TEAM,
+  ROOM_LAYOUTS_3D,
   ROOM_MISSIONS,
   areRoomsAdjacent,
   getDoorBetween,
+  getNearestDoorId3D,
+  getRoomAtPosition3D,
+  resolveSlidePosition3D,
+  type ArenaPlayerPosition,
   type ChaosPreset,
   type ClientMatchSnapshot,
   type ClueReaction,
@@ -108,6 +114,9 @@ export class MatchEngine {
       const assignedMissions = this.rng.shuffle(allMissionIds).slice(0, 3);
       const startRoom: RoomId =
         idx % 2 === 0 ? 'HUB' : this.rng.pick(FACILITY_GRAPH.nodes);
+      const roomCenter = ROOM_LAYOUTS_3D[startRoom].center;
+      const angle = (idx / options.players.length) * Math.PI * 2;
+      const spawnOffset = 1.4;
 
       players.set(p.playerId, {
         playerId: p.playerId,
@@ -131,6 +140,11 @@ export class MatchEngine {
         analystAuditUsed: false,
         securityChosenDoor: null,
         exposedForgeriesCount: 0,
+        posX: roomCenter.x + Math.cos(angle) * spawnOffset,
+        posZ: roomCenter.z + Math.sin(angle) * spawnOffset,
+        yaw: 0,
+        moving: false,
+        lastPosUpdateMs: startTimeMs,
       });
       playerOrder.push(p.playerId);
       privateClueIdsByPlayer.set(p.playerId, []);
@@ -585,6 +599,10 @@ export class MatchEngine {
         p.currentRoom = to;
         p.transitTargetRoom = null;
         p.transitEndsAtMs = null;
+        // Keep 3D coords synced when moving via 2D map fallback or sim-bot
+        p.posX = ROOM_LAYOUTS_3D[to].center.x;
+        p.posZ = ROOM_LAYOUTS_3D[to].center.z;
+        p.moving = false;
         const ev = this.recordGroundTruth('TRANSIT', pid, to, doorId, { from, to });
         events.push(
           this.makeDomainEvent('TRANSIT_COMPLETED', `${p.displayName} arrived at ${to}`, {
@@ -652,6 +670,164 @@ export class MatchEngine {
     const events: EngineDomainEvent[] = [];
     this.transitionTo('VOTING', events);
     return events;
+  }
+
+  /**
+   * Authoritative 3D walking step during MISSION.
+   * - Clamps maximum speed against ARENA_PHYSICS.maxSpeedUnitsPerSec (anti-speed-hack).
+   * - Blocks walking through walls or sealed BULKHEAD_LOCK laser doors.
+   * - Automatically updates currentRoom & logs the exact GroundTruthEvent TRANSIT
+   *   when crossing Sensor Doors D1–D8 into a new room!
+   */
+  public movePosition3D(
+    playerId: string,
+    targetX: number,
+    targetZ: number,
+    yaw: number,
+    moving: boolean,
+    nowMs = this.state.nowMs
+  ): {
+    accepted: boolean;
+    x: number;
+    z: number;
+    roomId: RoomId;
+    events: EngineDomainEvent[];
+  } {
+    const player = this.state.players.get(playerId);
+    if (!player) {
+      return { accepted: false, x: 0, z: 0, roomId: 'HUB', events: [] };
+    }
+    if (this.state.phase !== 'MISSION') {
+      return {
+        accepted: false,
+        x: player.posX,
+        z: player.posZ,
+        roomId: player.currentRoom,
+        events: [],
+      };
+    }
+
+    const dtSec = Math.max(
+      0.016,
+      Math.min(0.5, (nowMs - player.lastPosUpdateMs) / 1000)
+    );
+    const maxStep = ARENA_PHYSICS.maxSpeedUnitsPerSec * dtSec * 1.15;
+
+    const dx = targetX - player.posX;
+    const dz = targetZ - player.posZ;
+    const dist = Math.hypot(dx, dz);
+    let clampedX = targetX;
+    let clampedZ = targetZ;
+    if (dist > maxStep && dist > 0.0001) {
+      const ratio = maxStep / dist;
+      clampedX = player.posX + dx * ratio;
+      clampedZ = player.posZ + dz * ratio;
+    }
+
+    // Active BULKHEAD_LOCK rooms seal their connected doors
+    const lockedRooms = new Set<RoomId>();
+    for (const sab of this.state.activeSabotages) {
+      if (sab.kind === 'BULKHEAD_LOCK' && sab.targetRoom && sab.endsAtMs > nowMs) {
+        lockedRooms.add(sab.targetRoom);
+      }
+    }
+
+    const resolved = resolveSlidePosition3D(
+      player.posX,
+      player.posZ,
+      clampedX,
+      clampedZ,
+      lockedRooms
+    );
+
+    player.posX = resolved.x;
+    player.posZ = resolved.z;
+    player.yaw = yaw;
+    player.moving = moving && !resolved.blocked;
+    player.lastPosUpdateMs = nowMs;
+
+    const events: EngineDomainEvent[] = [];
+    const enteredRoom = getRoomAtPosition3D(player.posX, player.posZ);
+    if (enteredRoom && enteredRoom !== player.currentRoom) {
+      const fromRoom = player.currentRoom;
+      player.currentRoom = enteredRoom;
+      const doorId =
+        getDoorBetween(fromRoom, enteredRoom) ??
+        getNearestDoorId3D(player.posX, player.posZ) ??
+        undefined;
+      const ev = this.recordGroundTruth('TRANSIT', playerId, enteredRoom, doorId, {
+        from: fromRoom,
+        to: enteredRoom,
+        source: '3D_WALK',
+      });
+      events.push(
+        this.makeDomainEvent(
+          'TRANSIT_COMPLETED',
+          `${player.displayName} crossed ${doorId ?? 'door'} into ${enteredRoom}`,
+          {
+            playerId,
+            from: fromRoom,
+            to: enteredRoom,
+            doorId,
+            eventId: ev.eventId,
+          }
+        )
+      );
+    }
+
+    return {
+      accepted: true,
+      x: player.posX,
+      z: player.posZ,
+      roomId: player.currentRoom,
+      events,
+    };
+  }
+
+  /**
+   * Zero-Leak Vision Culling for 'arena:positions'.
+   * Only returns players inside the viewer's vision radius (shrunk ~45% during
+   * SENSOR_BLACKOUT). Never includes hidden roles, teams, or out-of-range players!
+   */
+  public getVisiblePositionsForPlayer(viewerId: string): ArenaPlayerPosition[] {
+    const viewer = this.state.players.get(viewerId);
+    if (!viewer) return [];
+
+    const blackout = this.state.activeSabotages.some(
+      (s) => s.kind === 'SENSOR_BLACKOUT' && s.endsAtMs > this.state.nowMs
+    );
+    const radius =
+      this.state.preset === 'GLASS_HOUSE'
+        ? 999
+        : blackout
+        ? ARENA_PHYSICS.blackoutVisionRadius
+        : ARENA_PHYSICS.normalVisionRadius;
+    const radiusSq = radius * radius;
+
+    const visible: ArenaPlayerPosition[] = [];
+    for (const pid of this.state.playerOrder) {
+      const p = this.state.players.get(pid)!;
+      if (pid !== viewerId) {
+        const dx = p.posX - viewer.posX;
+        const dz = p.posZ - viewer.posZ;
+        if (dx * dx + dz * dz > radiusSq) {
+          continue;
+        }
+      }
+      visible.push({
+        playerId: p.playerId,
+        displayName: p.displayName,
+        x: p.posX,
+        z: p.posZ,
+        yaw: p.yaw,
+        moving: p.moving,
+        roomId: p.currentRoom,
+        avatarColor: p.avatarColor,
+        avatar: p.avatarId,
+        isContained: p.isContained,
+      });
+    }
+    return visible;
   }
 
   public move(

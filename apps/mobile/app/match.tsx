@@ -2,7 +2,9 @@ import React, { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import type { RoomId } from '@deception/shared';
+import type { MissionTerminal3D, RoomId } from '@deception/shared';
+import { Arena3D } from '../src/arena3d/Arena3D';
+import { VirtualThumbstick } from '../src/arena3d/VirtualThumbstick';
 import { EndMatchScreen } from '../src/components/EndMatchScreen';
 import { FacilityMap } from '../src/components/FacilityMap';
 import { FloatingEmotes } from '../src/components/FloatingEmotes';
@@ -35,6 +37,8 @@ export default function MatchScreen() {
     latestTicker,
     floatingEmotes,
     typingPlayers,
+    arenaPositions,
+    selectedAvatarColor,
     clearError,
     clearAlert,
     toggleSoundMuted,
@@ -51,6 +55,7 @@ export default function MatchScreen() {
     sendWhisper,
     sendEmote,
     sendTyping,
+    sendArenaPosition,
     castVote,
     markReadyToVote,
     rematchRoom,
@@ -64,6 +69,9 @@ export default function MatchScreen() {
     missionId: string;
     room: RoomId;
   } | null>(null);
+  const [viewMode, setViewMode] = useState<'3D' | '2D'>('3D');
+  const [moveVec, setMoveVec] = useState({ dx: 0, dz: 0 });
+  const [nearbyTerminal, setNearbyTerminal] = useState<MissionTerminal3D | null>(null);
 
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 250);
@@ -124,6 +132,23 @@ export default function MatchScreen() {
               {roleInfo.label}
             </Text>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              {snapshot.phase === 'MISSION' && (
+                <Pressable
+                  style={{
+                    borderWidth: 1,
+                    borderColor: COLORS.cyan,
+                    backgroundColor: COLORS.cyanBg,
+                    borderRadius: 6,
+                    paddingHorizontal: 7,
+                    paddingVertical: 2,
+                  }}
+                  onPress={() => setViewMode((v) => (v === '3D' ? '2D' : '3D'))}
+                >
+                  <Text style={{ color: COLORS.cyan, fontSize: 10, fontWeight: '900' }}>
+                    {viewMode === '3D' ? '2D MAP' : '3D'}
+                  </Text>
+                </Pressable>
+              )}
               <Pressable onPress={toggleSoundMuted}>
                 <Text style={{ fontSize: 13 }}>{soundMuted ? '🔇' : '🔊'}</Text>
               </Pressable>
@@ -198,7 +223,146 @@ export default function MatchScreen() {
             <RoleBriefingModal snapshot={snapshot} />
           )}
 
-          {snapshot.phase === 'MISSION' && (
+          {snapshot.phase === 'MISSION' && viewMode === '3D' && (() => {
+            const lockedRooms = snapshot.activeSabotages
+              .filter((s) => s.kind === 'BULKHEAD_LOCK' && s.targetRoom && s.endsAtMs > nowMs)
+              .map((s) => s.targetRoom!);
+            const blackoutActive = snapshot.activeSabotages.some(
+              (s) => s.kind === 'SENSOR_BLACKOUT' && s.endsAtMs > nowMs
+            );
+            const myColor =
+              snapshot.publicPlayers.find((p) => p.playerId === snapshot.myState.playerId)
+                ?.avatarColor ?? selectedAvatarColor;
+            const isSab = snapshot.myState.team === 'SABOTEUR' && !snapshot.myState.isContained;
+            return (
+              <View style={{ flex: 1, position: 'relative' }}>
+                <Arena3D
+                  localPlayerId={snapshot.myState.playerId}
+                  localColor={myColor}
+                  initialRoom={snapshot.myState.currentRoom}
+                  localContained={snapshot.myState.isContained}
+                  positions={arenaPositions}
+                  lockedRooms={lockedRooms}
+                  blackoutActive={blackoutActive}
+                  moveVector={moveVec}
+                  onPositionSend={sendArenaPosition}
+                  onNearbyTerminalChange={setNearbyTerminal}
+                />
+
+                {/* Room badge & subtle WASD hint */}
+                <View
+                  pointerEvents="none"
+                  style={{
+                    position: 'absolute',
+                    top: 10,
+                    left: 10,
+                    backgroundColor: 'rgba(6,10,19,0.78)',
+                    borderWidth: 1,
+                    borderColor: COLORS.glassBorder,
+                    borderRadius: 8,
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                  }}
+                >
+                  <Text style={{ color: COLORS.cyan, fontSize: 11, fontWeight: '900' }}>
+                    {snapshot.myState.currentRoom} · {blackoutActive ? 'BLACKOUT FOG' : 'ONLINE'}
+                  </Text>
+                </View>
+
+                {/* Bottom-Left 360° Touch Virtual Thumbstick */}
+                <View style={{ position: 'absolute', bottom: 14, left: 14 }}>
+                  <VirtualThumbstick onMoveChange={setMoveVec} />
+                </View>
+
+                {/* Bottom-Right Context Actions (USE TERMINAL + Sabotage / Ping) */}
+                <View style={{ position: 'absolute', bottom: 16, right: 14, gap: 8, alignItems: 'flex-end' }}>
+                  {!snapshot.myState.isContained && nearbyTerminal && (
+                    <Pressable
+                      style={{
+                        backgroundColor: COLORS.emerald,
+                        borderRadius: 12,
+                        paddingHorizontal: 14,
+                        paddingVertical: 11,
+                        borderWidth: 2,
+                        borderColor: '#A7F3D0',
+                      }}
+                      onPress={() =>
+                        setActiveMission({
+                          missionId: nearbyTerminal.missionId,
+                          room: nearbyTerminal.roomId,
+                        })
+                      }
+                    >
+                      <Text style={{ color: '#060A13', fontWeight: '900', fontSize: 12 }}>
+                        ⚡ USE TERMINAL
+                      </Text>
+                    </Pressable>
+                  )}
+
+                  {isSab && (
+                    <View style={{ flexDirection: 'row', gap: 6 }}>
+                      <Pressable
+                        disabled={(snapshot.myState.disruptionEnergy ?? 0) < 35}
+                        style={{
+                          backgroundColor: COLORS.crimsonBg,
+                          borderWidth: 1,
+                          borderColor: COLORS.crimson,
+                          borderRadius: 8,
+                          paddingHorizontal: 9,
+                          paddingVertical: 6,
+                          opacity: (snapshot.myState.disruptionEnergy ?? 0) < 35 ? 0.4 : 1,
+                        }}
+                        onPress={() =>
+                          triggerSabotage('SENSOR_BLACKOUT', snapshot.myState.currentRoom)
+                        }
+                      >
+                        <Text style={{ color: COLORS.crimson, fontSize: 10, fontWeight: '900' }}>
+                          BLACKOUT
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        disabled={(snapshot.myState.disruptionEnergy ?? 0) < 30}
+                        style={{
+                          backgroundColor: COLORS.crimsonBg,
+                          borderWidth: 1,
+                          borderColor: COLORS.crimson,
+                          borderRadius: 8,
+                          paddingHorizontal: 9,
+                          paddingVertical: 6,
+                          opacity: (snapshot.myState.disruptionEnergy ?? 0) < 30 ? 0.4 : 1,
+                        }}
+                        onPress={() =>
+                          triggerSabotage('BULKHEAD_LOCK', snapshot.myState.currentRoom)
+                        }
+                      >
+                        <Text style={{ color: COLORS.crimson, fontSize: 10, fontWeight: '900' }}>
+                          LOCK
+                        </Text>
+                      </Pressable>
+                    </View>
+                  )}
+
+                  {snapshot.myState.isContained && snapshot.myState.diagnosticPingAvailable && (
+                    <Pressable
+                      style={{
+                        backgroundColor: COLORS.violet,
+                        borderRadius: 10,
+                        paddingHorizontal: 12,
+                        paddingVertical: 9,
+                      }}
+                      onPress={() => triggerDiagnosticPing(snapshot.myState.currentRoom)}
+                    >
+                      <Text style={{ color: '#060A13', fontWeight: '900', fontSize: 11 }}>
+                        📡 DROP PING
+                      </Text>
+                    </Pressable>
+                  )}
+                </View>
+              </View>
+            );
+          })()}
+
+          {snapshot.phase === 'MISSION' && viewMode === '2D' && (
             <FacilityMap
               snapshot={snapshot}
               colorblindMode={colorblindMode}

@@ -147,6 +147,13 @@ export const ChatTypingSchema = z.object({
   isActive: z.boolean(),
 });
 
+export const ArenaMovePosSchema = z.object({
+  x: z.number().finite().min(-40).max(40),
+  z: z.number().finite().min(-40).max(40),
+  yaw: z.number().finite().min(-Math.PI * 4).max(Math.PI * 4),
+  moving: z.boolean(),
+});
+
 export const ClientEventSchemas = {
   'room:reconnect': RoomReconnectSchema,
   'action:move': ActionMoveSchema,
@@ -164,4 +171,5 @@ export const ClientEventSchemas = {
   'discussion:ready_to_vote': DiscussionReadyToVoteSchema,
   'chat:emote': ChatEmoteSchema,
   'chat:typing': ChatTypingSchema,
+  'arena:move_pos': ArenaMovePosSchema,
 } as const;

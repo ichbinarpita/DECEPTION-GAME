@@ -273,11 +273,25 @@ export async function createDeceptionServer(
     },
   });
 
+  const emitPositionsToRoom = (room: RoomRecord): void => {
+    if (!room.engine || room.engine.getPhase() !== 'MISSION') return;
+    for (const uid of room.memberOrder) {
+      const sids = userSockets.get(uid);
+      if (!sids) continue;
+      // Zero-Leak Vision Culling: each player receives ONLY players in their vision radius!
+      const visible = room.engine.getVisiblePositionsForPlayer(uid);
+      for (const sid of sids) {
+        io.to(sid).emit('arena:positions', visible);
+      }
+    }
+  };
+
   const roomService = new RoomService(
     eventStore,
     handleRoomEvents,
-    options.tickIntervalMs ?? 250,
-    makeBotSideChannel
+    options.tickIntervalMs ?? 80,
+    makeBotSideChannel,
+    emitPositionsToRoom
   );
   roomService.startTicker();
 
@@ -1008,6 +1022,27 @@ export async function createDeceptionServer(
         activity: parsed.data.activity,
         isActive: parsed.data.isActive,
       });
+    });
+
+    socket.on('arena:move_pos', (raw) => {
+      const parsed = ClientEventSchemas['arena:move_pos'].safeParse(raw);
+      if (!parsed.success) return;
+      const room = session.roomCode
+        ? roomService.getRoomByCode(session.roomCode)
+        : roomService.getRoomForUser(session.userId);
+      if (!room || !room.engine) return;
+      const res = room.engine.movePosition3D(
+        session.userId,
+        parsed.data.x,
+        parsed.data.z,
+        parsed.data.yaw,
+        parsed.data.moving,
+        Date.now()
+      );
+      if (res.events.length > 0) {
+        void roomService.syncPersistence(room);
+        handleRoomEvents(room, res.events);
+      }
     });
 
     socket.on('disconnect', () => {

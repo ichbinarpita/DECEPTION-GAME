@@ -91,8 +91,9 @@ export class RoomService {
   constructor(
     private readonly eventStore: EventStore,
     private readonly onRoomEvents?: (room: RoomRecord, events: EngineDomainEvent[]) => void,
-    private readonly tickIntervalMs = 250,
-    private readonly onBotSideChannel?: (room: RoomRecord) => BotSideChannel
+    private readonly tickIntervalMs = 80,
+    private readonly onBotSideChannel?: (room: RoomRecord) => BotSideChannel,
+    private readonly onPositionsBroadcast?: (room: RoomRecord) => void
   ) {}
 
   private generateRoomCode(): string {
@@ -134,6 +135,9 @@ export class RoomService {
             if (room.matchId) this.liveBotManager.clearMatch(room.matchId);
           }
           this.onRoomEvents?.(room, events);
+        }
+        if (room.engine.getPhase() === 'MISSION') {
+          this.onPositionsBroadcast?.(room);
         }
       }
     }, this.tickIntervalMs);
