@@ -93,6 +93,23 @@ export const ROOM_META: Record<RoomId, { label: string; short: string; x: number
   POWER: { label: 'Power Core', short: 'PWR', x: 290, y: 204 },
   LAB: { label: 'Research Lab', short: 'LAB', x: 70, y: 214 },
   MEDICAL: { label: 'Medical Bay', short: 'MED', x: 184, y: 248 },
+  CARGO: { label: 'Cargo Bay', short: 'CRGO', x: 318, y: 146 },
+  OBSERVATION: { label: 'Observation', short: 'OBS', x: 180, y: 34 },
+  COMMS: { label: 'Comms Array', short: 'COM', x: 42, y: 146 },
+  QUARTERS: { label: 'Quarters', short: 'QTRS', x: 180, y: 276 },
+};
+
+export const AEGIS_ROOM_META: Record<RoomId, { label: string; short: string; x: number; y: number }> = {
+  OBSERVATION: { label: 'Observation', short: 'OBS', x: 180, y: 36 },
+  CONTROL: { label: 'Control', short: 'CTRL', x: 92, y: 92 },
+  SECURITY: { label: 'Security', short: 'SEC', x: 268, y: 92 },
+  COMMS: { label: 'Comms Array', short: 'COM', x: 38, y: 152 },
+  HUB: { label: 'Central Hub', short: 'HUB', x: 180, y: 152 },
+  CARGO: { label: 'Cargo Bay', short: 'CRGO', x: 322, y: 152 },
+  LAB: { label: 'Research Lab', short: 'LAB', x: 92, y: 212 },
+  POWER: { label: 'Power Core', short: 'PWR', x: 268, y: 212 },
+  MEDICAL: { label: 'Medical Bay', short: 'MED', x: 180, y: 230 },
+  QUARTERS: { label: 'Quarters', short: 'QTRS', x: 180, y: 280 },
 };
 
 export const CHAOS_PRESETS: Array<{ id: ChaosPreset; label: string; desc: string }> = [

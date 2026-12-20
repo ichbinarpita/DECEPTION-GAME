@@ -1,6 +1,16 @@
-export type RoomId = 'HUB' | 'CONTROL' | 'POWER' | 'SECURITY' | 'LAB' | 'MEDICAL';
+export type RoomId =
+  | 'HUB'
+  | 'CONTROL'
+  | 'POWER'
+  | 'SECURITY'
+  | 'LAB'
+  | 'MEDICAL'
+  | 'CARGO'
+  | 'OBSERVATION'
+  | 'COMMS'
+  | 'QUARTERS';
 
-export type MapId = 'LAST_FACILITY' | 'CRYO_STATION_ZERO';
+export type MapId = 'LAST_FACILITY' | 'CRYO_STATION_ZERO' | 'AEGIS_ORBITAL_STATION';
 
 export type Phase =
   | 'LOBBY'

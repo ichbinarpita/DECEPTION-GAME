@@ -555,7 +555,7 @@ export default function LobbyScreen() {
               FACILITY MAP {isHost ? '(HOST)' : '(LOCKED)'}
             </Text>
           </View>
-          <View style={{ flexDirection: 'row', gap: 8 }}>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
             <Pressable
               disabled={!isHost}
               style={[
@@ -571,9 +571,9 @@ export default function LobbyScreen() {
                   lobby.mapId === 'LAST_FACILITY' && { color: COLORS.emerald },
                 ]}
               >
-                THE LAST FACILITY
+                LAST FACILITY
               </Text>
-              <Text style={styles.presetDesc}>Brushed metal deck</Text>
+              <Text style={styles.presetDesc}>6 Rooms • Fast</Text>
             </Pressable>
             <Pressable
               disabled={!isHost}
@@ -592,7 +592,26 @@ export default function LobbyScreen() {
               >
                 CRYO-STATION ZERO
               </Text>
-              <Text style={styles.presetDesc}>Frost plating · steam mist</Text>
+              <Text style={styles.presetDesc}>6 Rooms • Blizzard</Text>
+            </Pressable>
+            <Pressable
+              disabled={!isHost}
+              style={[
+                styles.presetBtn,
+                lobby.mapId === 'AEGIS_ORBITAL_STATION' && styles.presetBtnActive,
+                !isHost && lobby.mapId !== 'AEGIS_ORBITAL_STATION' && { opacity: 0.5 },
+              ]}
+              onPress={() => void updateMapId('AEGIS_ORBITAL_STATION')}
+            >
+              <Text
+                style={[
+                  styles.presetLabel,
+                  lobby.mapId === 'AEGIS_ORBITAL_STATION' && { color: COLORS.cyan },
+                ]}
+              >
+                AEGIS ORBITAL
+              </Text>
+              <Text style={styles.presetDesc}>10 Rooms • Vast Mega-Map</Text>
             </Pressable>
           </View>
         </View>

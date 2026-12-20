@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { FACILITY_GRAPH } from './facilityGraph.js';
+import { ALL_ROOM_IDS } from './facilityGraph.js';
 import {
   AVATAR_IDS,
   COMPANION_PET_IDS,
@@ -10,7 +10,7 @@ import {
   VISOR_TINT_IDS,
 } from './types.js';
 
-export const RoomIdSchema = z.enum(FACILITY_GRAPH.nodes);
+export const RoomIdSchema = z.enum(ALL_ROOM_IDS as [typeof ALL_ROOM_IDS[number], ...(typeof ALL_ROOM_IDS[number])[]]);
 
 export const PhaseSchema = z.enum([
   'LOBBY',
@@ -53,7 +53,11 @@ export const ChaosPresetSchema = z.enum([
   'GLASS_HOUSE',
 ]);
 
-export const MapIdSchema = z.enum(['LAST_FACILITY', 'CRYO_STATION_ZERO']);
+export const MapIdSchema = z.enum([
+  'LAST_FACILITY',
+  'CRYO_STATION_ZERO',
+  'AEGIS_ORBITAL_STATION',
+]);
 
 export const SabotageKindSchema = z.enum([
   'SENSOR_BLACKOUT',
@@ -187,8 +191,8 @@ export const ChatTypingSchema = z.object({
 });
 
 export const ArenaMovePosSchema = z.object({
-  x: z.number().finite().min(-40).max(40),
-  z: z.number().finite().min(-40).max(40),
+  x: z.number().finite().min(-45).max(45),
+  z: z.number().finite().min(-45).max(45),
   yaw: z.number().finite().min(-Math.PI * 4).max(Math.PI * 4),
   moving: z.boolean(),
 });

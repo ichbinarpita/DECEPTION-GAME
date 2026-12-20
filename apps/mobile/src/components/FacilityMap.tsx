@@ -8,14 +8,13 @@ import {
 } from 'react-native';
 import Svg, { Circle, G, Line, Rect, Text as SvgText } from 'react-native-svg';
 import {
-  FACILITY_GRAPH,
-  ROOM_MISSIONS,
   areRoomsAdjacent,
+  getMapTopology,
   type ClientMatchSnapshot,
   type RoomId,
   type SabotageKind,
 } from '@deception/shared';
-import { COLORS, ROOM_META, SABOTAGE_META, formatCountdown } from '../theme';
+import { AEGIS_ROOM_META, COLORS, ROOM_META, SABOTAGE_META, formatCountdown } from '../theme';
 
 interface FacilityMapProps {
   snapshot: ClientMatchSnapshot;
@@ -42,7 +41,11 @@ export function FacilityMap({
     return () => clearInterval(id);
   }, []);
 
-  const { myState, publicPlayers, activeSabotages } = snapshot;
+  const { myState, publicPlayers, activeSabotages, mapId } = snapshot;
+  const topology = getMapTopology(mapId);
+  const roomMeta = mapId === 'AEGIS_ORBITAL_STATION' ? AEGIS_ROOM_META : ROOM_META;
+  const isMega = mapId === 'AEGIS_ORBITAL_STATION';
+  const nodeR = isMega ? 20 : 29;
   const currentRoom = myState.currentRoom;
   const inTransit =
     myState.transitTargetRoom !== null &&
@@ -54,7 +57,7 @@ export function FacilityMap({
         0,
         Math.min(
           1,
-          1 - (myState.transitEndsAtMs - nowMs) / FACILITY_GRAPH.transitDurationMs
+          1 - (myState.transitEndsAtMs - nowMs) / topology.transitDurationMs
         )
       )
     : 0;
@@ -90,7 +93,7 @@ export function FacilityMap({
   }
   const radarPulse = (Math.sin(nowMs / 260) + 1) / 2; // 0 -> 1 smooth pulse
 
-  const roomMissions = ROOM_MISSIONS[currentRoom] ?? [];
+  const roomMissions = topology.roomMissions[currentRoom] ?? [];
   const isSaboteur = myState.team === 'SABOTEUR' && !myState.isContained;
   const canPing = myState.isContained && myState.diagnosticPingAvailable;
 
@@ -101,7 +104,7 @@ export function FacilityMap({
       return;
     }
     if (myState.isContained || inTransit || roomId === currentRoom) return;
-    if (!areRoomsAdjacent(currentRoom, roomId)) return;
+    if (!areRoomsAdjacent(currentRoom, roomId, mapId)) return;
     if (lockedRooms.has(currentRoom) || lockedRooms.has(roomId)) return;
     onMove(roomId);
   };
@@ -141,13 +144,13 @@ export function FacilityMap({
         </View>
       )}
 
-      {/* 6-Node Tactical SVG Graph (compact portrait fit) */}
+      {/* Facility Tactical SVG Graph (6 rooms or 10-room Mega-Map) */}
       <View style={styles.mapCard}>
-        <Svg width="100%" height={290} viewBox="0 0 360 296">
-          {/* Corridor Edges & Door Labels D1–D8 */}
-          {FACILITY_GRAPH.edges.map((edge) => {
-            const a = ROOM_META[edge.from];
-            const b = ROOM_META[edge.to];
+        <Svg width="100%" height={isMega ? 316 : 290} viewBox={isMega ? '0 0 360 318' : '0 0 360 296'}>
+          {/* Corridor Edges & Door Labels */}
+          {topology.edges.map((edge) => {
+            const a = roomMeta[edge.from];
+            const b = roomMeta[edge.to];
             const isConnectedToCurrent =
               edge.from === currentRoom || edge.to === currentRoom;
             const isLockedEdge =
@@ -198,8 +201,8 @@ export function FacilityMap({
 
           {/* Glowing Live Transit Beam & Moving Dot (3.5s corridor animation) */}
           {inTransit && myState.transitTargetRoom && (() => {
-            const fromMeta = ROOM_META[currentRoom];
-            const toMeta = ROOM_META[myState.transitTargetRoom];
+            const fromMeta = roomMeta[currentRoom];
+            const toMeta = roomMeta[myState.transitTargetRoom];
             const beamX = fromMeta.x + (toMeta.x - fromMeta.x) * transitProgress;
             const beamY = fromMeta.y + (toMeta.y - fromMeta.y) * transitProgress;
             return (
@@ -224,15 +227,15 @@ export function FacilityMap({
             );
           })()}
 
-          {/* 6 Facility Room Nodes */}
-          {FACILITY_GRAPH.nodes.map((roomId) => {
-            const meta = ROOM_META[roomId];
+          {/* Facility Room Nodes */}
+          {topology.nodes.map((roomId) => {
+            const meta = roomMeta[roomId];
             const isCurrent = roomId === currentRoom;
             const isTarget = inTransit && roomId === myState.transitTargetRoom;
             const isAdj =
               !myState.isContained &&
               !inTransit &&
-              areRoomsAdjacent(currentRoom, roomId) &&
+              areRoomsAdjacent(currentRoom, roomId, mapId) &&
               !lockedRooms.has(currentRoom) &&
               !lockedRooms.has(roomId);
             const isLocked = lockedRooms.has(roomId);
@@ -268,7 +271,7 @@ export function FacilityMap({
                   <Circle
                     cx={meta.x}
                     cy={meta.y}
-                    r={36 + radarPulse * 14}
+                    r={nodeR + 6 + radarPulse * 12}
                     fill="none"
                     stroke={COLORS.cyan}
                     strokeWidth={1.8}
@@ -278,7 +281,7 @@ export function FacilityMap({
                 <Circle
                   cx={meta.x}
                   cy={meta.y}
-                  r={isCurrent ? 34 : 29}
+                  r={isCurrent ? nodeR + 4 : nodeR}
                   fill={fill}
                   stroke={stroke}
                   strokeWidth={isCurrent || isAdj || isTarget ? 2.8 : 1.5}
@@ -290,7 +293,7 @@ export function FacilityMap({
                       <Circle
                         key={`${roomId}_dot_${i}`}
                         cx={meta.x - ((Math.min(colors.length, 4) - 1) * 5) + i * 10}
-                        cy={meta.y + 38}
+                        cy={meta.y + nodeR + 8}
                         r={4.2}
                         fill={hex}
                         stroke="#060A13"
@@ -303,7 +306,7 @@ export function FacilityMap({
                   x={meta.x}
                   y={meta.y + 3}
                   fill={COLORS.text}
-                  fontSize={11}
+                  fontSize={isMega ? 8.5 : 11}
                   fontWeight="bold"
                   textAnchor="middle"
                 >
@@ -312,16 +315,16 @@ export function FacilityMap({
                 {count > 0 && (
                   <G>
                     <Circle
-                      cx={meta.x + 22}
-                      cy={meta.y - 22}
-                      r={10}
+                      cx={meta.x + nodeR - 4}
+                      cy={meta.y - nodeR + 4}
+                      r={isMega ? 8 : 10}
                       fill={COLORS.cyan}
                     />
                     <SvgText
-                      x={meta.x + 22}
-                      y={meta.y - 18.5}
+                      x={meta.x + nodeR - 4}
+                      y={meta.y - nodeR + (isMega ? 7 : 7.5)}
                       fill="#060A13"
-                      fontSize={10}
+                      fontSize={isMega ? 8.5 : 10}
                       fontWeight="bold"
                       textAnchor="middle"
                     >
@@ -392,8 +395,8 @@ export function FacilityMap({
         <View style={styles.card}>
           <Text style={styles.cardTitle}>Corridor Controls</Text>
           <View style={styles.chipWrap}>
-            {FACILITY_GRAPH.nodes
-              .filter((r) => areRoomsAdjacent(currentRoom, r))
+            {topology.nodes
+              .filter((r) => areRoomsAdjacent(currentRoom, r, mapId))
               .map((roomId) => {
                 const blocked = lockedRooms.has(currentRoom) || lockedRooms.has(roomId);
                 return (

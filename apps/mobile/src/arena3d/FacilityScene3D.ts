@@ -1,18 +1,11 @@
 import * as THREE from 'three';
 import {
   ARENA_PHYSICS,
-  CCTV_CAMERA_MOUNTS_3D,
-  CCTV_CAMERA_ROOMS,
-  CCTV_CONSOLE_3D,
-  CORRIDOR_LAYOUTS_3D,
-  EMERGENCY_BUTTON_3D,
-  MISSION_TERMINALS_3D,
-  ROOM_LAYOUTS_3D,
-  VENT_LOCATIONS_3D,
   VISOR_TINT_COLORS,
   findNearbyShard3D,
   findNearbyTerminal3D,
   findNearbyVent3D,
+  getMapLayout3D,
   isNearCctvConsole3D,
   isNearEmergencyButton3D,
   isNearTechDesk3D,
@@ -24,6 +17,7 @@ import {
   type DoorId,
   type FloorRect,
   type MapId,
+  type MapLayout3D,
   type MissionTerminal3D,
   type RoomId,
   type VentLocation3D,
@@ -58,12 +52,16 @@ export interface NextTaskIndicator {
 }
 
 const ROOM_ATMOSPHERE_COLOR: Record<RoomId, string> = {
-  CONTROL: '#22D3EE',  // Cyan
-  POWER: '#EF4444',    // Red
-  SECURITY: '#F59E0B', // Amber
-  LAB: '#A78BFA',      // Violet
-  MEDICAL: '#10B981',  // Emerald
-  HUB: '#60A5FA',      // Steel-blue
+  CONTROL: '#22D3EE',     // Cyan
+  POWER: '#EF4444',       // Red
+  SECURITY: '#F59E0B',    // Amber
+  LAB: '#A78BFA',         // Violet
+  MEDICAL: '#10B981',     // Emerald
+  HUB: '#60A5FA',         // Steel-blue
+  CARGO: '#D99B26',       // Industrial Amber
+  OBSERVATION: '#67E8F9', // Starlight Ice-Cyan
+  COMMS: '#60A5FA',       // Deep Radio Blue
+  QUARTERS: '#F4A261',    // Warm Tungsten
 };
 
 type AgentRig = ArticulatedAgentRig;
@@ -269,6 +267,7 @@ export class FacilityScene3D {
   public readonly camera: THREE.PerspectiveCamera;
   private readonly textures: ProceduralTexturePack;
   private readonly mapId: MapId;
+  private readonly layout: MapLayout3D;
   private readonly fog: THREE.FogExp2;
   private readonly ambientLight: THREE.AmbientLight;
   private readonly keyLight: THREE.DirectionalLight;
@@ -336,20 +335,25 @@ export class FacilityScene3D {
   ) {
     this.localPlayerId = localPlayerId;
     this.mapId = mapId;
+    this.layout = getMapLayout3D(mapId);
     this.graphicsQuality = graphicsQuality;
     this.reducedMotion = reducedMotion;
     this.textures = createProceduralTextures();
-    const spawn = ROOM_LAYOUTS_3D[initialRoom].center;
+    const spawn = this.layout.rooms[initialRoom]?.center ?? { x: 0, z: 0 };
     this.localX = spawn.x;
     this.localZ = spawn.z;
 
     const isCryo = mapId === 'CRYO_STATION_ZERO';
+    const isAegis = mapId === 'AEGIS_ORBITAL_STATION';
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(isCryo ? '#061523' : '#04070F');
-    this.fog = new THREE.FogExp2(isCryo ? '#0B2034' : '#050812', isCryo ? 0.022 : 0.019);
+    this.fog = new THREE.FogExp2(
+      isCryo ? '#0B2034' : '#050812',
+      isCryo ? 0.022 : isAegis ? 0.014 : 0.019
+    );
     this.scene.fog = this.fog;
 
-    this.camera = new THREE.PerspectiveCamera(48, aspect, 0.5, 160);
+    this.camera = new THREE.PerspectiveCamera(48, aspect, 0.5, isAegis ? 220 : 160);
     this.camera.position.set(this.localX, 7.6, this.localZ + 9.2);
     this.camera.lookAt(this.localX, 0.9, this.localZ);
 
@@ -357,14 +361,15 @@ export class FacilityScene3D {
     this.ambientLight = new THREE.AmbientLight(isCryo ? '#BAE6FD' : '#94A3B8', isCryo ? 0.72 : 0.52);
     this.scene.add(this.ambientLight);
 
+    const shadowSpan = isAegis ? 40 : 26;
     this.keyLight = new THREE.DirectionalLight(isCryo ? '#E0F2FE' : '#F8EBD7', 1.45);
-    this.keyLight.position.set(16, 28, 18);
+    this.keyLight.position.set(isAegis ? 22 : 16, isAegis ? 36 : 28, isAegis ? 24 : 18);
     this.keyLight.shadow.camera.near = 4;
-    this.keyLight.shadow.camera.far = 68;
-    this.keyLight.shadow.camera.left = -26;
-    this.keyLight.shadow.camera.right = 26;
-    this.keyLight.shadow.camera.top = 26;
-    this.keyLight.shadow.camera.bottom = -26;
+    this.keyLight.shadow.camera.far = isAegis ? 96 : 68;
+    this.keyLight.shadow.camera.left = -shadowSpan;
+    this.keyLight.shadow.camera.right = shadowSpan;
+    this.keyLight.shadow.camera.top = shadowSpan;
+    this.keyLight.shadow.camera.bottom = -shadowSpan;
     this.keyLight.shadow.bias = -0.0006;
     this.keyLight.shadow.normalBias = 0.03;
     this.scene.add(this.keyLight);
@@ -489,7 +494,12 @@ export class FacilityScene3D {
     this.scene.add(env);
 
     // Subtle deep-station structural under-grid
-    const grid = new THREE.GridHelper(64, 32, '#1E293B', '#0B1220');
+    const grid = new THREE.GridHelper(
+      this.mapId === 'AEGIS_ORBITAL_STATION' ? 92 : 64,
+      this.mapId === 'AEGIS_ORBITAL_STATION' ? 46 : 32,
+      '#1E293B',
+      '#0B1220'
+    );
     grid.position.y = -0.26;
     env.add(grid);
 
@@ -504,6 +514,7 @@ export class FacilityScene3D {
     const tmpDummy = new THREE.Object3D();
 
     const isCryo = this.mapId === 'CRYO_STATION_ZERO';
+    const isAegis = this.mapId === 'AEGIS_ORBITAL_STATION';
     const roomFloorTex = isCryo ? this.textures.cryoFloor : this.textures.metalFloor;
     const roomFloorNormal = isCryo ? this.textures.cryoFloorNormal : this.textures.metalFloorNormal;
     const roomFloorRough = isCryo
@@ -511,7 +522,8 @@ export class FacilityScene3D {
       : this.textures.metalFloorRoughness;
     const roomFloorHex = isCryo ? '#9AD8EB' : '#D5E1EF';
 
-    for (const room of Object.values(ROOM_LAYOUTS_3D)) {
+    for (const room of Object.values(this.layout.rooms)) {
+      if (!room) continue;
       const atmColor = isCryo ? '#67E8F9' : ROOM_ATMOSPHERE_COLOR[room.roomId];
       addFloorSlab(
         env,
@@ -523,10 +535,13 @@ export class FacilityScene3D {
         roomFloorRough,
         this.textures.metalFloorBump
       );
-      const hasNorthViewport = room.roomId === 'CONTROL' || room.roomId === 'SECURITY';
+      const hasNorthViewport =
+        room.roomId === 'CONTROL' ||
+        room.roomId === 'SECURITY' ||
+        room.roomId === 'OBSERVATION';
       addLowRoomWalls(env, room.bounds, this.textures, aoMat, hasNorthViewport);
 
-      const light = new THREE.PointLight(atmColor, isCryo ? 13 : 11.5, 19, 1.35);
+      const light = new THREE.PointLight(atmColor, isCryo ? 13 : isAegis ? 14 : 11.5, isAegis ? 22 : 19, 1.3);
       light.position.set(room.center.x, 4.3, room.center.z);
       env.add(light);
       this.roomLights.push({ light, baseIntensity: isCryo ? 13 : 11.5 });
@@ -600,7 +615,7 @@ export class FacilityScene3D {
       metalness: 0.25,
     });
 
-    for (const cor of CORRIDOR_LAYOUTS_3D) {
+    for (const cor of this.layout.corridors) {
       for (const rect of cor.rects) {
         addFloorSlab(
           env,
@@ -744,7 +759,7 @@ export class FacilityScene3D {
     this.buildInstancedClutter(env);
 
     // Glowing 3D Mission Terminals
-    for (const t of MISSION_TERMINALS_3D) {
+    for (const t of this.layout.terminals) {
       const consoleBase = new THREE.Mesh(
         new THREE.BoxGeometry(1.1, 1.25, 0.75),
         new THREE.MeshStandardMaterial({
@@ -921,12 +936,24 @@ export class FacilityScene3D {
       }
     };
 
-    // North outer panoramic bay along D8 corridor + CONTROL + SECURITY
-    addWindowBay(0, -16.08, 16.4, true, 5);
-    addWindowBay(-14, -19.08, 6.8, true, 3);
-    addWindowBay(14, -19.08, 6.8, true, 3);
-    // East outer bay along D6 corridor
-    addWindowBay(19.68, 0, 16.4, false, 5);
+    if (this.mapId === 'AEGIS_ORBITAL_STATION') {
+      // Expansive panoramic north viewport wrapping OBSERVATION Dome + flanking bays
+      addWindowBay(0, -30.08, 15.6, true, 6);
+      addWindowBay(-8.08, -24.5, 10.6, false, 4);
+      addWindowBay(8.08, -24.5, 10.6, false, 4);
+      addWindowBay(-16, -18.08, 8.0, true, 3);
+      addWindowBay(16, -18.08, 8.0, true, 3);
+      // Outer cargo & comms viewports
+      addWindowBay(34.08, 0, 10.8, false, 4);
+      addWindowBay(-34.08, 0, 10.8, false, 4);
+    } else {
+      // North outer panoramic bay along D8 corridor + CONTROL + SECURITY
+      addWindowBay(0, -16.08, 16.4, true, 5);
+      addWindowBay(-14, -19.08, 6.8, true, 3);
+      addWindowBay(14, -19.08, 6.8, true, 3);
+      // East outer bay along D6 corridor
+      addWindowBay(19.68, 0, 16.4, false, 5);
+    }
   }
 
   private buildExteriorBackdrop(): void {
@@ -985,14 +1012,15 @@ export class FacilityScene3D {
       return;
     }
 
-    // LAST_FACILITY: Deep-space starfield + slowly rotating illuminated planet + exterior trusses
-    const starCount = 600;
+    // Deep-space starfield + slowly rotating illuminated planet + exterior trusses
+    const isAegis = this.mapId === 'AEGIS_ORBITAL_STATION';
+    const starCount = isAegis ? 850 : 600;
     const starPos = new Float32Array(starCount * 3);
     for (let i = 0; i < starCount; i++) {
       const theta = Math.random() * Math.PI * 2;
-      const radius = 48 + Math.random() * 55;
+      const radius = (isAegis ? 66 : 48) + Math.random() * (isAegis ? 68 : 55);
       starPos[i * 3] = Math.cos(theta) * radius;
-      starPos[i * 3 + 1] = -12 + Math.random() * 52;
+      starPos[i * 3 + 1] = -14 + Math.random() * 58;
       starPos[i * 3 + 2] = Math.sin(theta) * radius;
     }
     const starGeo = new THREE.BufferGeometry();
@@ -1018,7 +1046,7 @@ export class FacilityScene3D {
         metalness: 0.1,
       })
     );
-    planet.position.set(16, 4.5, -56);
+    planet.position.set(isAegis ? 12 : 16, isAegis ? 6.5 : 4.5, isAegis ? -74 : -56);
     this.scene.add(planet);
     this.exteriorPlanet = planet;
 
@@ -1377,12 +1405,14 @@ export class FacilityScene3D {
   }
 
   private buildDustMotes(): void {
-    const count = 90;
+    const count = this.mapId === 'AEGIS_ORBITAL_STATION' ? 140 : 90;
+    const spanX = this.mapId === 'AEGIS_ORBITAL_STATION' ? 66 : 36;
+    const minX = -spanX / 2;
     const positions = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
-      positions[i * 3] = -18 + Math.random() * 36;
+      positions[i * 3] = minX + Math.random() * spanX;
       positions[i * 3 + 1] = 0.6 + Math.random() * 3.8;
-      positions[i * 3 + 2] = -18 + Math.random() * 37;
+      positions[i * 3 + 2] = (this.mapId === 'AEGIS_ORBITAL_STATION' ? -30 : -18) + Math.random() * (this.mapId === 'AEGIS_ORBITAL_STATION' ? 62 : 37);
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
@@ -1439,8 +1469,36 @@ export class FacilityScene3D {
       },
     });
 
-    // 2. POWER — Spinning glowing reactor core + rotating energy rings
-    const pC = ROOM_LAYOUTS_3D.POWER.center;
+    // 2. POWER — Spinning glowing reactor core + rotating energy rings (+ sunken pit & railings on Aegis!)
+    const pC = this.layout.rooms.POWER?.center ?? { x: 14, z: 14 };
+    if (this.mapId === 'AEGIS_ORBITAL_STATION') {
+      const pitWell = new THREE.Mesh(
+        new THREE.CylinderGeometry(2.35, 2.35, 0.06, 20),
+        new THREE.MeshBasicMaterial({ color: '#03060C' })
+      );
+      pitWell.position.set(pC.x, 0.015, pC.z - 0.5);
+      env.add(pitWell);
+      const pitGlow = new THREE.Mesh(
+        new THREE.TorusGeometry(2.25, 0.09, 8, 28),
+        new THREE.MeshBasicMaterial({ color: '#EF4444' })
+      );
+      pitGlow.rotation.x = Math.PI / 2;
+      pitGlow.position.set(pC.x, 0.06, pC.z - 0.5);
+      env.add(pitGlow);
+      // Steel safety railings framing the sunken reactor pit
+      const railMat = new THREE.MeshStandardMaterial({ color: '#D99B26', roughness: 0.4, metalness: 0.65 });
+      for (let ri = 0; ri < 8; ri++) {
+        const a = (ri * Math.PI * 2) / 8;
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.72, 0.12), railMat);
+        post.position.set(pC.x + Math.cos(a) * 2.55, 0.36, pC.z - 0.5 + Math.sin(a) * 2.55);
+        post.castShadow = true;
+        env.add(post);
+      }
+      const railRing = new THREE.Mesh(new THREE.TorusGeometry(2.55, 0.06, 6, 24), railMat);
+      railRing.rotation.x = Math.PI / 2;
+      railRing.position.set(pC.x, 0.72, pC.z - 0.5);
+      env.add(railRing);
+    }
     const reactorCore = new THREE.Mesh(
       new THREE.CylinderGeometry(0.75, 0.95, 2.4, 12),
       new THREE.MeshStandardMaterial({
@@ -1474,8 +1532,36 @@ export class FacilityScene3D {
       },
     });
 
-    // 3. CONTROL — Curved command console + glowing screens
-    const cC = ROOM_LAYOUTS_3D.CONTROL.center;
+    // 3. CONTROL — Curved command console + glowing screens (+ raised Command dais & ramp on Aegis!)
+    const cC = this.layout.rooms.CONTROL?.center ?? { x: -14, z: -14 };
+    if (this.mapId === 'AEGIS_ORBITAL_STATION') {
+      const daisMat = new THREE.MeshStandardMaterial({
+        color: '#243247',
+        roughness: 0.55,
+        metalness: 0.62,
+        normalMap: this.textures.metalFloorNormal,
+      });
+      const dais = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.24, 3.8), daisMat);
+      dais.position.set(cC.x, 0.12, cC.z - 1.5);
+      dais.receiveShadow = true;
+      dais.castShadow = true;
+      env.add(dais);
+      const ramp = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.22, 1.45), daisMat);
+      ramp.position.set(cC.x, 0.07, cC.z + 0.95);
+      ramp.rotation.x = 0.17;
+      ramp.receiveShadow = true;
+      env.add(ramp);
+      // Raised dais platform inside HUB too
+      const hubDais = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 3.6, 0.18, 8), daisMat);
+      hubDais.position.set(0, 0.09, 0.8);
+      hubDais.receiveShadow = true;
+      env.add(hubDais);
+      const hubRamp = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.16, 1.3), daisMat);
+      hubRamp.position.set(0, 0.05, 4.1);
+      hubRamp.rotation.x = 0.14;
+      hubRamp.receiveShadow = true;
+      env.add(hubRamp);
+    }
     const desk = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.9, 1.1), metalMat);
     desk.position.set(cC.x, 0.45, cC.z - 1.2);
     desk.castShadow = true;
@@ -1495,7 +1581,7 @@ export class FacilityScene3D {
     }
 
     // 4. LAB — Vertical cryo-containment tubes with suspended cores
-    const lC = ROOM_LAYOUTS_3D.LAB.center;
+    const lC = this.layout.rooms.LAB?.center ?? { x: -14, z: 14 };
     const cryoMat = new THREE.MeshStandardMaterial({
       color: '#A78BFA',
       emissive: '#8B5CF6',
@@ -1523,7 +1609,7 @@ export class FacilityScene3D {
     }
 
     // 5. MEDICAL — Med-bay pods with hovering emerald scan rings
-    const mC = ROOM_LAYOUTS_3D.MEDICAL.center;
+    const mC = this.layout.rooms.MEDICAL?.center ?? { x: 0, z: 15.5 };
     const scanRings: THREE.Mesh[] = [];
     for (const dx of [-2.1, 2.1]) {
       const pod = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.55, 2.2), metalMat);
@@ -1550,7 +1636,7 @@ export class FacilityScene3D {
     });
 
     // 6. SECURITY — Surveillance screen wall + rotating overhead amber scanner
-    const sC = ROOM_LAYOUTS_3D.SECURITY.center;
+    const sC = this.layout.rooms.SECURITY?.center ?? { x: 14, z: -14 };
     const camWall = new THREE.Mesh(new THREE.BoxGeometry(4.2, 1.8, 0.35), darkPanelMat);
     camWall.position.set(sC.x, 1.35, sC.z - 3.9);
     camWall.castShadow = true;
@@ -1575,11 +1661,12 @@ export class FacilityScene3D {
     });
 
     // HUB Emergency Meeting Console (glass-encased glowing red button)
+    const emBtnPos = this.layout.emergencyButton;
     const emBase = new THREE.Mesh(
       new THREE.CylinderGeometry(0.68, 0.78, 0.9, 12),
       darkPanelMat
     );
-    emBase.position.set(EMERGENCY_BUTTON_3D.x, 0.45, EMERGENCY_BUTTON_3D.z);
+    emBase.position.set(emBtnPos.x, 0.45, emBtnPos.z);
     emBase.castShadow = true;
     env.add(emBase);
     const emBtn = new THREE.Mesh(
@@ -1590,7 +1677,7 @@ export class FacilityScene3D {
         emissiveIntensity: 1.0,
       })
     );
-    emBtn.position.set(EMERGENCY_BUTTON_3D.x, 0.98, EMERGENCY_BUTTON_3D.z);
+    emBtn.position.set(emBtnPos.x, 0.98, emBtnPos.z);
     env.add(emBtn);
     const emGlass = new THREE.Mesh(
       new THREE.SphereGeometry(0.62, 14, 10, 0, Math.PI * 2, 0, Math.PI / 2),
@@ -1600,16 +1687,17 @@ export class FacilityScene3D {
         opacity: 0.24,
       })
     );
-    emGlass.position.set(EMERGENCY_BUTTON_3D.x, 0.92, EMERGENCY_BUTTON_3D.z);
+    emGlass.position.set(emBtnPos.x, 0.92, emBtnPos.z);
     env.add(emGlass);
 
     // SECURITY Live CCTV Console
+    const cctvPos = this.layout.cctvConsole;
     const cctvDesk = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.15, 0.85), metalMat);
-    cctvDesk.position.set(CCTV_CONSOLE_3D.x, 0.58, CCTV_CONSOLE_3D.z);
+    cctvDesk.position.set(cctvPos.x, 0.58, cctvPos.z);
     cctvDesk.castShadow = true;
     cctvDesk.receiveShadow = true;
     env.add(cctvDesk);
-    addContactShadowDisc(env, CCTV_CONSOLE_3D.x, CCTV_CONSOLE_3D.z, 0.95, 0.65, 0.4);
+    addContactShadowDisc(env, cctvPos.x, cctvPos.z, 0.95, 0.65, 0.4);
     const cctvScreen = new THREE.Mesh(
       new THREE.BoxGeometry(1.15, 0.65, 0.08),
       new THREE.MeshStandardMaterial({
@@ -1618,12 +1706,13 @@ export class FacilityScene3D {
         emissiveIntensity: 0.85,
       })
     );
-    cctvScreen.position.set(CCTV_CONSOLE_3D.x, 1.4, CCTV_CONSOLE_3D.z - 0.12);
+    cctvScreen.position.set(cctvPos.x, 1.4, cctvPos.z - 0.12);
     env.add(cctvScreen);
 
-    // Wall-mounted 3D Security Cameras in HUB, POWER, LAB with blinking/solid red LEDs
-    for (const rid of CCTV_CAMERA_ROOMS) {
-      const mount = CCTV_CAMERA_MOUNTS_3D[rid as 'HUB' | 'POWER' | 'LAB'];
+    // Wall-mounted 3D Security Cameras (3 on 6-room maps, 5 on AEGIS_ORBITAL_STATION)
+    for (const rid of this.layout.cctvRooms) {
+      const mount = this.layout.cctvMounts[rid];
+      if (!mount) continue;
       const camBody = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.3, 0.72), darkPanelMat);
       camBody.position.set(mount.x, 2.7, mount.z);
       camBody.lookAt(mount.lookX, 0.8, mount.lookZ);
@@ -1637,8 +1726,8 @@ export class FacilityScene3D {
       this.cctvLedMats.set(rid, ledMat);
     }
 
-    // Metallic Floor Vent Grates in POWER, LAB, SECURITY (using paired ventGrate PBR normal map)
-    for (const v of VENT_LOCATIONS_3D) {
+    // Metallic Floor Vent Grates (3 on 6-room maps, 4 on AEGIS_ORBITAL_STATION)
+    for (const v of this.layout.vents) {
       const frame = new THREE.Mesh(
         new THREE.BoxGeometry(1.5, 0.07, 1.25),
         new THREE.MeshStandardMaterial({
@@ -1658,6 +1747,220 @@ export class FacilityScene3D {
         env.add(slit);
       }
     }
+
+    // Sprint 11B: Distinctive 3D interiors for AEGIS_ORBITAL_STATION new wings
+    if (this.mapId === 'AEGIS_ORBITAL_STATION') {
+      this.buildAegisWingInteriors(env, metalMat, darkPanelMat);
+    }
+  }
+
+  private buildAegisWingInteriors(
+    env: THREE.Group,
+    metalMat: THREE.MeshStandardMaterial,
+    darkPanelMat: THREE.MeshStandardMaterial
+  ): void {
+    const dummy = new THREE.Object3D();
+
+    // 7. OBSERVATION — Astrogation hologram table + celestial starlight ring
+    const oC = this.layout.rooms.OBSERVATION?.center;
+    if (oC) {
+      const table = new THREE.Mesh(new THREE.CylinderGeometry(2.1, 1.8, 0.85, 16), metalMat);
+      table.position.set(oC.x, 0.425, oC.z);
+      table.castShadow = true;
+      table.receiveShadow = true;
+      env.add(table);
+      addContactShadowDisc(env, oC.x, oC.z, 2.5, 2.5, 0.45);
+
+      const globe = new THREE.Mesh(
+        new THREE.IcosahedronGeometry(0.75, 1),
+        new THREE.MeshBasicMaterial({ color: '#67E8F9', wireframe: true, transparent: true, opacity: 0.78 })
+      );
+      globe.position.set(oC.x, 1.75, oC.z);
+      env.add(globe);
+      const orbitRing = new THREE.Mesh(
+        new THREE.TorusGeometry(1.3, 0.05, 6, 28),
+        new THREE.MeshBasicMaterial({ color: '#2EC4B6' })
+      );
+      orbitRing.rotation.x = Math.PI / 2.6;
+      orbitRing.position.set(oC.x, 1.75, oC.z);
+      env.add(orbitRing);
+      this.animatedProps.push({
+        update: (t, dt) => {
+          globe.rotation.y += dt * 0.7;
+          orbitRing.rotation.z -= dt * 0.55;
+          globe.position.y = 1.75 + Math.sin(t * 2) * 0.09;
+        },
+      });
+    }
+
+    // 8. CARGO — Towering instanced shipping containers, loading bay zone & high cutaway gantry beams
+    const caC = this.layout.rooms.CARGO?.center;
+    if (caC) {
+      const bayPad = new THREE.Mesh(
+        new THREE.PlaneGeometry(6.8, 7.6),
+        new THREE.MeshStandardMaterial({
+          color: '#FFFFFF',
+          map: this.textures.hazardStripe,
+          roughness: 0.65,
+          metalness: 0.2,
+        })
+      );
+      bayPad.rotation.x = -Math.PI / 2;
+      bayPad.position.set(caC.x, 0.015, caC.z);
+      bayPad.receiveShadow = true;
+      env.add(bayPad);
+
+      const containerGeo = new THREE.BoxGeometry(2.1, 1.65, 3.2);
+      const containerMat = new THREE.MeshStandardMaterial({
+        color: '#D99B26',
+        roughness: 0.55,
+        metalness: 0.45,
+        normalMap: this.textures.bulkheadWallNormal,
+      });
+      const stacks: Array<[number, number, number, string]> = [
+        [caC.x + 2.8, 0.825, caC.z - 2.9, '#D99B26'],
+        [caC.x + 2.8, 2.48, caC.z - 2.9, '#475569'],
+        [caC.x + 2.8, 0.825, caC.z + 2.6, '#E63946'],
+        [caC.x - 2.9, 0.825, caC.z + 3.2, '#2EC4B6'],
+      ];
+      const containerInst = new THREE.InstancedMesh(containerGeo, containerMat, stacks.length);
+      const col = new THREE.Color();
+      stacks.forEach(([x, y, z, hex], i) => {
+        dummy.position.set(x, y, z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        containerInst.setMatrixAt(i, dummy.matrix);
+        col.set(hex);
+        containerInst.setColorAt(i, col);
+      });
+      containerInst.instanceMatrix.needsUpdate = true;
+      if (containerInst.instanceColor) containerInst.instanceColor.needsUpdate = true;
+      containerInst.castShadow = true;
+      containerInst.receiveShadow = true;
+      env.add(containerInst);
+
+      // High cutaway gantry beams (y = 4.6 so camera never clips!)
+      for (const gz of [-3.4, 3.4]) {
+        const beam = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.28, 0.34), darkPanelMat);
+        beam.position.set(caC.x, 4.6, caC.z + gz);
+        env.add(beam);
+      }
+    }
+
+    // 9. COMMS — Spinning holographic dish-array console + pulsing signal relay towers
+    const coC = this.layout.rooms.COMMS?.center;
+    if (coC) {
+      const dishBase = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 1.3, 1.1, 12), metalMat);
+      dishBase.position.set(coC.x, 0.55, coC.z);
+      dishBase.castShadow = true;
+      env.add(dishBase);
+      addContactShadowDisc(env, coC.x, coC.z, 1.6, 1.6, 0.44);
+
+      const dishCone = new THREE.Mesh(
+        new THREE.ConeGeometry(1.5, 0.85, 16, 1, true),
+        new THREE.MeshBasicMaterial({
+          color: '#60A5FA',
+          wireframe: true,
+          transparent: true,
+          opacity: 0.72,
+          side: THREE.DoubleSide,
+        })
+      );
+      dishCone.rotation.x = Math.PI * 0.75;
+      dishCone.position.set(coC.x, 1.95, coC.z);
+      env.add(dishCone);
+
+      const relayMat = new THREE.MeshStandardMaterial({
+        color: '#38BDF8',
+        emissive: '#38BDF8',
+        emissiveIntensity: 0.9,
+      });
+      const relays: THREE.Mesh[] = [];
+      for (const dz of [-3.8, 3.8]) {
+        const tower = new THREE.Mesh(new THREE.BoxGeometry(0.75, 2.7, 0.75), darkPanelMat);
+        tower.position.set(coC.x - 3.6, 1.35, coC.z + dz);
+        tower.castShadow = true;
+        env.add(tower);
+        const tip = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 10), relayMat.clone());
+        tip.position.set(coC.x - 3.6, 2.9, coC.z + dz);
+        env.add(tip);
+        relays.push(tip);
+      }
+      this.animatedProps.push({
+        update: (t, dt) => {
+          dishCone.rotation.z += dt * 1.15;
+          relays.forEach((r, idx) => {
+            (r.material as THREE.MeshStandardMaterial).emissiveIntensity =
+              0.45 + Math.abs(Math.sin(t * 3.1 + idx * 1.6)) * 1.1;
+          });
+        },
+      });
+    }
+
+    // 10. QUARTERS — Crew sleep pods, personal steel lockers & central mess bench
+    const qC = this.layout.rooms.QUARTERS?.center;
+    if (qC) {
+      const podMat = new THREE.MeshStandardMaterial({
+        color: '#334155',
+        roughness: 0.5,
+        metalness: 0.5,
+        normalMap: this.textures.bulkheadWallNormal,
+      });
+      const pillowGlowMat = new THREE.MeshBasicMaterial({ color: '#F4A261' });
+      for (let i = -1; i <= 1; i++) {
+        const pod = new THREE.Mesh(new THREE.BoxGeometry(2.3, 1.05, 1.25), podMat);
+        pod.position.set(qC.x - 5.4, 0.525, qC.z + i * 2.1);
+        pod.castShadow = true;
+        pod.receiveShadow = true;
+        env.add(pod);
+        const trim = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.16, 0.95), pillowGlowMat);
+        trim.position.set(qC.x - 4.2, 0.85, qC.z + i * 2.1);
+        env.add(trim);
+      }
+      // Personal steel lockers along east wall
+      const lockerGeo = new THREE.BoxGeometry(0.8, 2.0, 0.9);
+      const lockerInst = new THREE.InstancedMesh(lockerGeo, metalMat, 4);
+      for (let i = 0; i < 4; i++) {
+        dummy.position.set(qC.x + 6.4, 1.0, qC.z - 2.4 + i * 1.2);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        lockerInst.setMatrixAt(i, dummy.matrix);
+      }
+      lockerInst.instanceMatrix.needsUpdate = true;
+      lockerInst.castShadow = true;
+      lockerInst.receiveShadow = true;
+      env.add(lockerInst);
+
+      // Central mess bench
+      const tableTop = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.22, 1.6), podMat);
+      tableTop.position.set(qC.x, 0.78, qC.z);
+      tableTop.castShadow = true;
+      tableTop.receiveShadow = true;
+      env.add(tableTop);
+      addContactShadowDisc(env, qC.x, qC.z, 2.2, 1.2, 0.4);
+    }
+
+    // Structural blind-spot pillars inside main Mega-Map corridors
+    const blindPillarGeo = new THREE.BoxGeometry(0.55, 2.1, 0.55);
+    const blindPillars: Array<[number, number]> = [
+      [-5.2, -14.0], [5.2, -14.0],
+      [-28.0, -12.5], [28.0, -12.5],
+      [-28.0, 13.5], [28.0, 13.5],
+    ];
+    const bpInst = new THREE.InstancedMesh(blindPillarGeo, darkPanelMat, blindPillars.length);
+    blindPillars.forEach(([x, z], i) => {
+      dummy.position.set(x, 1.05, z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      bpInst.setMatrixAt(i, dummy.matrix);
+    });
+    bpInst.instanceMatrix.needsUpdate = true;
+    bpInst.castShadow = true;
+    bpInst.receiveShadow = true;
+    env.add(bpInst);
   }
 
   public setCameraMode(mode: CameraMode3D): void {
@@ -1900,7 +2203,8 @@ export class FacilityScene3D {
         this.localZ,
         targetX,
         targetZ,
-        lockedRooms
+        lockedRooms,
+        this.mapId
       );
       this.localX = resolved.x;
       this.localZ = resolved.z;
@@ -2158,7 +2462,7 @@ export class FacilityScene3D {
     }
 
     // 4. Floating spinning Mission Terminal beacons + pulsing rings on assigned tasks
-    const nearbyTerminal = findNearbyTerminal3D(this.localX, this.localZ);
+    const nearbyTerminal = findNearbyTerminal3D(this.localX, this.localZ, this.mapId);
     const assignedSet = new Set(assignedMissionIds);
     for (const t of this.terminals) {
       t.beacon.rotation.y += dt * 1.8;
@@ -2179,7 +2483,13 @@ export class FacilityScene3D {
     }
 
     // 5. Fog-of-War lighting + directional visor flashlight cone during SENSOR_BLACKOUT
-    this.fog.density = blackoutActive ? 0.068 : this.mapId === 'CRYO_STATION_ZERO' ? 0.022 : 0.019;
+    this.fog.density = blackoutActive
+      ? 0.068
+      : this.mapId === 'CRYO_STATION_ZERO'
+      ? 0.022
+      : this.mapId === 'AEGIS_ORBITAL_STATION'
+      ? 0.014
+      : 0.019;
     this.ambientLight.intensity = blackoutActive ? 0.18 : this.mapId === 'CRYO_STATION_ZERO' ? 0.72 : 0.52;
     this.keyLight.intensity = blackoutActive ? 0.22 : 1.45;
     for (const rl of this.roomLights) {
@@ -2251,14 +2561,16 @@ export class FacilityScene3D {
       this.spotlightCutscene.position.set(this.localX, 4.0, this.localZ);
     } else if (
       this.watchingCctvRoom &&
-      CCTV_CAMERA_ROOMS.includes(this.watchingCctvRoom)
+      this.layout.cctvRooms.includes(this.watchingCctvRoom)
     ) {
       this.spotlightCutscene.intensity = 0;
-      const mount = CCTV_CAMERA_MOUNTS_3D[this.watchingCctvRoom as 'HUB' | 'POWER' | 'LAB'];
-      this.camera.position.x += (mount.x - this.camera.position.x) * damping;
-      this.camera.position.z += (mount.z - this.camera.position.z) * damping;
-      this.camera.position.y += (6.8 - this.camera.position.y) * damping;
-      this.camera.lookAt(mount.lookX, 0.4, mount.lookZ);
+      const mount = this.layout.cctvMounts[this.watchingCctvRoom];
+      if (mount) {
+        this.camera.position.x += (mount.x - this.camera.position.x) * damping;
+        this.camera.position.z += (mount.z - this.camera.position.z) * damping;
+        this.camera.position.y += (6.8 - this.camera.position.y) * damping;
+        this.camera.lookAt(mount.lookX, 0.4, mount.lookZ);
+      }
     } else {
       this.spotlightCutscene.intensity = 0;
       const isClose = this.cameraMode === 'CLOSE';
@@ -2283,7 +2595,7 @@ export class FacilityScene3D {
     // 7. Nearest assigned Mission Terminal compass vector
     let nextTask: NextTaskIndicator | null = null;
     let bestDist = Infinity;
-    for (const t of MISSION_TERMINALS_3D) {
+    for (const t of this.layout.terminals) {
       if (assignedSet.size > 0 && !assignedSet.has(t.missionId)) continue;
       const dx = t.x - this.localX;
       const dz = t.z - this.localZ;
@@ -2306,10 +2618,10 @@ export class FacilityScene3D {
       moving,
       nearbyTerminal,
       nextTask,
-      nearEmergencyButton: isNearEmergencyButton3D(this.localX, this.localZ),
-      nearCctvConsole: isNearCctvConsole3D(this.localX, this.localZ),
-      nearTechDesk: isNearTechDesk3D(this.localX, this.localZ),
-      nearbyVent: findNearbyVent3D(this.localX, this.localZ),
+      nearEmergencyButton: isNearEmergencyButton3D(this.localX, this.localZ, this.mapId),
+      nearCctvConsole: isNearCctvConsole3D(this.localX, this.localZ, this.mapId),
+      nearTechDesk: isNearTechDesk3D(this.localX, this.localZ, this.mapId),
+      nearbyVent: findNearbyVent3D(this.localX, this.localZ, this.mapId),
       nearbyShard: findNearbyShard3D(this.localX, this.localZ, this.currentShards),
     };
   }

@@ -2,16 +2,12 @@ import {
   ARENA_PHYSICS,
   AVATAR_COLORS,
   AVATAR_IDS,
-  CCTV_CAMERA_ROOMS,
-  CORRIDOR_LAYOUTS_3D,
   DEFAULT_CUSTOM_RULES,
-  FACILITY_GRAPH,
   ROLE_TO_TEAM,
-  ROOM_LAYOUTS_3D,
-  ROOM_MISSIONS,
-  VENT_LOCATIONS_3D,
   areRoomsAdjacent,
   getDoorBetween,
+  getMapLayout3D,
+  getMapTopology,
   getNearestDoorId3D,
   getRoomAtPosition3D,
   resolveSlidePosition3D,
@@ -139,15 +135,18 @@ export class MatchEngine {
     const playerOrder: string[] = [];
     const privateClueIdsByPlayer = new Map<string, string[]>();
 
-    const allMissionIds = Object.values(ROOM_MISSIONS).flat();
+    const mapId: MapId = options.mapId ?? 'LAST_FACILITY';
+    const topology = getMapTopology(mapId);
+    const layout3d = getMapLayout3D(mapId);
+    const allMissionIds = topology.allMissionIds;
 
     options.players.forEach((p, idx) => {
       const role = options.forcedRoles?.[p.playerId] ?? shuffledRoles[idx]!;
       const team = ROLE_TO_TEAM[role];
       const assignedMissions = this.rng.shuffle(allMissionIds).slice(0, 3);
       const startRoom: RoomId =
-        idx % 2 === 0 ? 'HUB' : this.rng.pick(FACILITY_GRAPH.nodes);
-      const roomCenter = ROOM_LAYOUTS_3D[startRoom].center;
+        idx % 2 === 0 ? 'HUB' : this.rng.pick(topology.nodes);
+      const roomCenter = layout3d.rooms[startRoom]?.center ?? { x: 0, z: 0 };
       const angle = (idx / options.players.length) * Math.PI * 2;
       const spawnOffset = 1.4;
 
@@ -193,7 +192,7 @@ export class MatchEngine {
       seq: 0,
       seed,
       preset,
-      mapId: options.mapId ?? 'LAST_FACILITY',
+      mapId,
       wildcardsEnabled,
       customRules,
       round: 0,
@@ -380,7 +379,7 @@ export class MatchEngine {
         if (p.transitTargetRoom) {
           const from = p.currentRoom;
           const to = p.transitTargetRoom;
-          const doorId = getDoorBetween(from, to) ?? undefined;
+          const doorId = getDoorBetween(from, to, this.state.mapId) ?? undefined;
           p.currentRoom = to;
           p.transitTargetRoom = null;
           p.transitEndsAtMs = null;
@@ -637,7 +636,8 @@ export class MatchEngine {
           const nextMs = (this.state.coLocationMs.get(key) ?? 0) + deltaMs;
           this.state.coLocationMs.set(key, nextMs);
 
-          if (nextMs >= FACILITY_GRAPH.proximityMeetThresholdMs) {
+          const topology = getMapTopology(this.state.mapId);
+          if (nextMs >= topology.proximityMeetThresholdMs) {
             if (!a.whisperTargetsAvailable.includes(b.playerId)) {
               a.whisperTargetsAvailable.push(b.playerId);
             }
@@ -657,13 +657,14 @@ export class MatchEngine {
       if (p.transitTargetRoom !== null && p.transitEndsAtMs !== null && this.state.nowMs >= p.transitEndsAtMs) {
         const from = p.currentRoom;
         const to = p.transitTargetRoom;
-        const doorId = getDoorBetween(from, to) ?? undefined;
+        const doorId = getDoorBetween(from, to, this.state.mapId) ?? undefined;
         p.currentRoom = to;
         p.transitTargetRoom = null;
         p.transitEndsAtMs = null;
         // Keep 3D coords synced when moving via 2D map fallback or sim-bot
-        p.posX = ROOM_LAYOUTS_3D[to].center.x;
-        p.posZ = ROOM_LAYOUTS_3D[to].center.z;
+        const destCenter = getMapLayout3D(this.state.mapId).rooms[to]?.center ?? { x: 0, z: 0 };
+        p.posX = destCenter.x;
+        p.posZ = destCenter.z;
         p.moving = false;
         const ev = this.recordGroundTruth('TRANSIT', pid, to, doorId, { from, to });
         events.push(
@@ -803,7 +804,8 @@ export class MatchEngine {
       player.posZ,
       clampedX,
       clampedZ,
-      lockedRooms
+      lockedRooms,
+      this.state.mapId
     );
 
     player.posX = resolved.x;
@@ -813,13 +815,13 @@ export class MatchEngine {
     player.lastPosUpdateMs = nowMs;
 
     const events: EngineDomainEvent[] = [];
-    const enteredRoom = getRoomAtPosition3D(player.posX, player.posZ);
+    const enteredRoom = getRoomAtPosition3D(player.posX, player.posZ, this.state.mapId);
     if (enteredRoom && enteredRoom !== player.currentRoom) {
       const fromRoom = player.currentRoom;
       player.currentRoom = enteredRoom;
       const doorId =
-        getDoorBetween(fromRoom, enteredRoom) ??
-        getNearestDoorId3D(player.posX, player.posZ) ??
+        getDoorBetween(fromRoom, enteredRoom, this.state.mapId) ??
+        getNearestDoorId3D(player.posX, player.posZ, this.state.mapId) ??
         undefined;
       const ev = this.recordGroundTruth('TRANSIT', playerId, enteredRoom, doorId, {
         from: fromRoom,
@@ -926,7 +928,7 @@ export class MatchEngine {
     if (player.currentRoom === targetRoom) {
       return this.fail('SAME_ROOM', 'Already in target room');
     }
-    if (!areRoomsAdjacent(player.currentRoom, targetRoom)) {
+    if (!areRoomsAdjacent(player.currentRoom, targetRoom, this.state.mapId)) {
       return this.fail(
         'NOT_ADJACENT',
         `Room ${targetRoom} is not adjacent to ${player.currentRoom}`
@@ -937,7 +939,7 @@ export class MatchEngine {
     }
 
     player.transitTargetRoom = targetRoom;
-    player.transitEndsAtMs = this.state.nowMs + FACILITY_GRAPH.transitDurationMs;
+    player.transitEndsAtMs = this.state.nowMs + getMapTopology(this.state.mapId).transitDurationMs;
     this.bumpSeq();
 
     return {
@@ -1122,7 +1124,11 @@ export class MatchEngine {
     nearX?: number,
     nearZ?: number
   ): DataShard3D {
-    const center = ROOM_LAYOUTS_3D[roomId].center;
+    const roomLayout = getMapLayout3D(this.state.mapId).rooms[roomId] ?? {
+      center: { x: 0, z: 0 },
+      bounds: { minX: -4, maxX: 4, minZ: -4, maxZ: 4 },
+    };
+    const center = roomLayout.center;
     const baseX = nearX ?? center.x;
     const baseZ = nearZ ?? center.z;
     const offsetAngle = this.rng.next() * Math.PI * 2;
@@ -1130,16 +1136,16 @@ export class MatchEngine {
       shardId: `sh_${this.state.round}_${++this.eventSeq}`,
       roomId,
       x: Math.max(
-        ROOM_LAYOUTS_3D[roomId].bounds.minX + 1.2,
+        roomLayout.bounds.minX + 1.2,
         Math.min(
-          ROOM_LAYOUTS_3D[roomId].bounds.maxX - 1.2,
+          roomLayout.bounds.maxX - 1.2,
           baseX + Math.cos(offsetAngle) * 1.1
         )
       ),
       z: Math.max(
-        ROOM_LAYOUTS_3D[roomId].bounds.minZ + 1.2,
+        roomLayout.bounds.minZ + 1.2,
         Math.min(
-          ROOM_LAYOUTS_3D[roomId].bounds.maxZ - 1.2,
+          roomLayout.bounds.maxZ - 1.2,
           baseZ + Math.sin(offsetAngle) * 1.1
         )
       ),
@@ -1172,8 +1178,9 @@ export class MatchEngine {
       this.state.activeCctvByPlayer.delete(playerId);
       return { ok: true, activeCams: this.getActiveCctvRooms() };
     }
+    const cctvRooms = getMapLayout3D(this.state.mapId).cctvRooms;
     const resolved: RoomId =
-      camRoomId && CCTV_CAMERA_ROOMS.includes(camRoomId) ? camRoomId : 'HUB';
+      camRoomId && cctvRooms.includes(camRoomId) ? camRoomId : 'HUB';
     this.state.activeCctvByPlayer.set(playerId, resolved);
     return { ok: true, activeCams: this.getActiveCctvRooms() };
   }
@@ -1269,14 +1276,15 @@ export class MatchEngine {
         nearbyPlayerIds: [],
       };
     }
-    const originVent = VENT_LOCATIONS_3D.find((v) => v.roomId === player.currentRoom);
+    const vents = getMapLayout3D(this.state.mapId).vents;
+    const originVent = vents.find((v) => v.roomId === player.currentRoom);
     if (!originVent || !originVent.linkedRooms.includes(targetRoom)) {
       return {
         ...this.fail('INVALID_VENT', 'Not at a linked maintenance vent'),
         nearbyPlayerIds: [],
       };
     }
-    const targetVent = VENT_LOCATIONS_3D.find((v) => v.roomId === targetRoom)!;
+    const targetVent = vents.find((v) => v.roomId === targetRoom)!;
 
     const originRoom = player.currentRoom;
     const oldX = player.posX;

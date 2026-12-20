@@ -3,8 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
-  CCTV_CAMERA_ROOMS,
-  ROOM_LAYOUTS_3D,
+  getMapLayout3D,
   type DataShard3D,
   type MissionTerminal3D,
   type RoomId,
@@ -230,7 +229,8 @@ export default function MatchScreen() {
   const myColor = myPub?.avatarColor ?? selectedAvatarColor;
   const myName = myPub?.displayName ?? user?.displayName ?? 'You';
   const isSab = snapshot.myState.team === 'SABOTEUR' && !snapshot.myState.isContained;
-  const roomFallbackCenter = ROOM_LAYOUTS_3D[snapshot.myState.currentRoom].center;
+  const mapLayout3d = getMapLayout3D(snapshot.mapId);
+  const roomFallbackCenter = mapLayout3d.rooms[snapshot.myState.currentRoom]?.center ?? { x: 0, z: 0 };
   const radarPos = localPos ?? roomFallbackCenter;
   const ventReady = nowMs >= snapshot.myState.ventCooldownEndsAtMs;
   const roleCutsceneAccent =
@@ -290,7 +290,7 @@ export default function MatchScreen() {
               </Text>
             </View>
             <View style={styles.cctvControlsRow}>
-              {CCTV_CAMERA_ROOMS.map((rid) => (
+              {mapLayout3d.cctvRooms.map((rid) => (
                 <Pressable
                   key={rid}
                   style={[
@@ -464,6 +464,7 @@ export default function MatchScreen() {
               <RadarMinimap
                 localX={radarPos.x}
                 localZ={radarPos.z}
+                mapId={snapshot.mapId}
                 nextTaskMissionId={
                   !snapshot.myState.isContained ? nextTask?.missionId ?? null : null
                 }

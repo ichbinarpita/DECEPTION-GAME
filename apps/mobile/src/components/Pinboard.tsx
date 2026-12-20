@@ -12,7 +12,7 @@ import Svg, { Line } from 'react-native-svg';
 import {
   DIALOGUE_MOODS,
   EMOTE_KINDS,
-  FACILITY_GRAPH,
+  getMapTopology,
   type ClientMatchSnapshot,
   type ClueCard,
   type ClueLink,
@@ -689,7 +689,7 @@ export function Pinboard({
                     ))}
                 </ScrollView>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 5 }}>
-                  {FACILITY_GRAPH.nodes.map((rm) => (
+                  {getMapTopology(snapshot.mapId).nodes.map((rm) => (
                     <Pressable
                       key={rm}
                       style={[
@@ -909,7 +909,7 @@ export function Pinboard({
                     ))}
                 </ScrollView>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 5 }}>
-                  {FACILITY_GRAPH.nodes.map((rm) => (
+                  {getMapTopology(snapshot.mapId).nodes.map((rm) => (
                     <Pressable
                       key={rm}
                       style={[
@@ -1062,7 +1062,7 @@ export function Pinboard({
                   </View>
                   <View style={styles.chipRow}>
                     {forgeField === 'room'
-                      ? FACILITY_GRAPH.nodes.map((r) => (
+                      ? getMapTopology(snapshot.mapId).nodes.map((r) => (
                           <Pressable
                             key={r}
                             style={[
