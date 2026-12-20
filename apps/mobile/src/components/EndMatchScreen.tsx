@@ -43,6 +43,7 @@ export function EndMatchScreen({
         color: p.avatarColor ?? '#2EC4B6',
         headgear: p.headgear,
         visorTint: p.visorTint,
+        pet: p.pet,
         isWinner,
         isContained: !isWinner,
       };

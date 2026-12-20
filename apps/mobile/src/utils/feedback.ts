@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import { useSettingsStore } from '../store/settingsStore';
 
 export type SoundCue =
   | 'tapMove'
@@ -139,16 +140,22 @@ async function playNativeAudio(cue: SoundCue, volume = 1.0): Promise<void> {
 
 async function triggerNativeHaptic(cue: SoundCue): Promise<void> {
   if (Platform.OS === 'web') return;
+  const level = useSettingsStore.getState().hapticsLevel;
+  if (level === 'OFF') return;
   try {
     const Haptics = await import('expo-haptics');
     switch (cue) {
       case 'footstep':
-        await Haptics.selectionAsync();
+        if (level === 'STRONG') await Haptics.selectionAsync();
         break;
       case 'tapMove':
       case 'cluePin':
       case 'chatPing':
-        await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        await Haptics.impactAsync(
+          level === 'STRONG'
+            ? Haptics.ImpactFeedbackStyle.Medium
+            : Haptics.ImpactFeedbackStyle.Light
+        );
         break;
       case 'voteLock':
         await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -184,7 +191,8 @@ async function triggerNativeHaptic(cue: SoundCue): Promise<void> {
  */
 export function playFeedback(cue: SoundCue, muted: boolean, volume = 1.0): void {
   if (muted) return;
-  const vol = Math.max(0, Math.min(1, volume));
+  const s = useSettingsStore.getState();
+  const vol = Math.max(0, Math.min(1, volume * s.masterVolume * s.sfxVolume));
   if (vol <= 0.02) return;
 
   if (Platform.OS !== 'web') {
@@ -291,8 +299,9 @@ export function setAmbientMood(mood: AmbientMood, muted: boolean): void {
           pause: () => void;
           remove?: () => void;
         };
+        const mVol = useSettingsStore.getState().masterVolume * useSettingsStore.getState().musicVolume;
         created.loop = true;
-        created.volume = effective === 'TENSION' ? 0.24 : 0.12;
+        created.volume = (effective === 'TENSION' ? 0.28 : 0.14) * mVol;
         created.play();
         nativeAmbientPlayer = created;
       } catch {

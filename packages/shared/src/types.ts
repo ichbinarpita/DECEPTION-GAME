@@ -62,8 +62,45 @@ export const AVATAR_COLORS = [
 ] as const;
 export type AvatarColor = (typeof AVATAR_COLORS)[number];
 
-export const EMOTE_KINDS = ['SUS', 'ALIBI', 'LIAR', 'THINK', 'NICE'] as const;
+export const EMOTE_KINDS = [
+  'SUS',
+  'ALIBI',
+  'LIAR',
+  'THINK',
+  'NICE',
+  'WAVE',
+  'FOLLOW',
+  'ALERT',
+  'CHEER',
+] as const;
 export type EmoteKind = (typeof EMOTE_KINDS)[number];
+
+export const COMPANION_PET_IDS = [
+  'NONE',
+  'ORB_DRONE',
+  'SCOUT_BOT',
+  'HEX_CUBE',
+  'HOLO_CAT',
+] as const;
+export type CompanionPetId = (typeof COMPANION_PET_IDS)[number];
+
+export interface CustomMatchRules {
+  walkSpeedMultiplier: number; // 0.8 - 1.6
+  missionDurationSec: number; // 60 - 150
+  discussionDurationSec: number; // 45 - 120
+  votingDurationSec: number; // 15 - 45
+  visionScale: number; // 0.75 - 1.35
+  forgeChargesPerSaboteur: number; // 1 - 3
+}
+
+export const DEFAULT_CUSTOM_RULES: CustomMatchRules = {
+  walkSpeedMultiplier: 1.0,
+  missionDurationSec: 120,
+  discussionDurationSec: 90,
+  votingDurationSec: 25,
+  visionScale: 1.0,
+  forgeChargesPerSaboteur: 1,
+};
 
 export const DIALOGUE_MOODS = ['CALM', 'ACCUSE', 'DEFEND', 'SHOCKED', 'SMUG'] as const;
 export type DialogueMood = (typeof DIALOGUE_MOODS)[number];
@@ -235,11 +272,13 @@ export interface ClientMatchSnapshot {
     avatarColor?: string;
     headgear?: CosmeticHeadgearId;
     visorTint?: VisorTintId;
+    pet?: CompanionPetId;
     visibleRoom?: RoomId; // Only populated if same room, Glass House, or Lockdown
   }>;
   pinnedClues: ClueCard[];
   clueLinks: ClueLink[];
   wildcardsEnabled: boolean;
+  customRules: CustomMatchRules;
   lastVoteResolution?: {
     round: number;
     tallies: Record<string, number>;

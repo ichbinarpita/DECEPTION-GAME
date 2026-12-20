@@ -3,6 +3,8 @@ import {
   AVATAR_COLORS,
   AVATAR_IDS,
   CCTV_CAMERA_ROOMS,
+  CORRIDOR_LAYOUTS_3D,
+  DEFAULT_CUSTOM_RULES,
   FACILITY_GRAPH,
   ROLE_TO_TEAM,
   ROOM_LAYOUTS_3D,
@@ -19,6 +21,7 @@ import {
   type ClueCard,
   type ClueLink,
   type ClueReaction,
+  type CustomMatchRules,
   type DataShard3D,
   type DialogueMood,
   type GroundTruthEvent,
@@ -56,6 +59,7 @@ export interface MatchEngineOptions {
   preset?: ChaosPreset;
   mapId?: MapId;
   wildcardsEnabled?: boolean;
+  customRules?: Partial<CustomMatchRules>;
   startTimeMs?: number;
   config?: Partial<BalanceConfig>;
   /** Optional explicit role map for deterministic unit testing. */
@@ -88,9 +92,26 @@ export class MatchEngine {
         ? SPEED_RUN_PHASE_DURATIONS
         : DEFAULT_BALANCE_CONFIG.phaseDurations;
 
+    const customRules: CustomMatchRules = {
+      ...DEFAULT_CUSTOM_RULES,
+      ...options.customRules,
+    };
+
+    const customPhaseDurations = options.customRules
+      ? {
+          missionMs: customRules.missionDurationSec * 1000,
+          discussionMs: customRules.discussionDurationSec * 1000,
+          votingMs: customRules.votingDurationSec * 1000,
+        }
+      : {};
+
     this.config = {
       ...DEFAULT_BALANCE_CONFIG,
       ...options.config,
+      maxForgeCharges: Math.max(
+        DEFAULT_BALANCE_CONFIG.maxForgeCharges,
+        customRules.forgeChargesPerSaboteur
+      ),
       sabotageCosts: {
         ...DEFAULT_BALANCE_CONFIG.sabotageCosts,
         ...options.config?.sabotageCosts,
@@ -101,6 +122,7 @@ export class MatchEngine {
       },
       phaseDurations: {
         ...baseDurations,
+        ...customPhaseDurations,
         ...options.config?.phaseDurations,
       },
     };
@@ -136,6 +158,7 @@ export class MatchEngine {
         avatarColor: p.avatarColor ?? AVATAR_COLORS[idx % AVATAR_COLORS.length]!,
         headgear: p.headgear ?? 'NONE',
         visorTint: p.visorTint ?? 'CYAN',
+        pet: p.pet ?? 'NONE',
         role,
         team,
         isConnected: true,
@@ -172,6 +195,7 @@ export class MatchEngine {
       preset,
       mapId: options.mapId ?? 'LAST_FACILITY',
       wildcardsEnabled,
+      customRules,
       round: 0,
       maxRounds: 3,
       phase: 'LOBBY',
@@ -341,9 +365,12 @@ export class MatchEngine {
         if (p.isContained) {
           p.diagnosticPingAvailable = true;
         }
-        // Round 2+ grants Saboteurs 1 Forge Charge per round (max 2 stored)
+        // Round 2+ grants Saboteurs Forge Charges per custom rules
         if (p.team === 'SABOTEUR' && !p.isContained && this.state.round >= this.config.forgeUnlockRound) {
-          p.forgeCharges = Math.min(this.config.maxForgeCharges, p.forgeCharges + 1);
+          p.forgeCharges = Math.min(
+            this.config.maxForgeCharges,
+            p.forgeCharges + this.state.customRules.forgeChargesPerSaboteur
+          );
         }
       }
     } else if (phase === 'EVIDENCE') {
@@ -746,7 +773,11 @@ export class MatchEngine {
       0.016,
       Math.min(0.5, (nowMs - player.lastPosUpdateMs) / 1000)
     );
-    const maxStep = ARENA_PHYSICS.maxSpeedUnitsPerSec * dtSec * 1.15;
+    const maxStep =
+      ARENA_PHYSICS.maxSpeedUnitsPerSec *
+      this.state.customRules.walkSpeedMultiplier *
+      dtSec *
+      1.15;
 
     const dx = targetX - player.posX;
     const dz = targetZ - player.posZ;
@@ -832,12 +863,13 @@ export class MatchEngine {
       (s) => s.kind === 'SENSOR_BLACKOUT' && s.endsAtMs > this.state.nowMs
     );
     const watchedCamRoom = this.state.activeCctvByPlayer.get(viewerId) ?? null;
+    const baseRadius = blackout
+      ? ARENA_PHYSICS.blackoutVisionRadius
+      : ARENA_PHYSICS.normalVisionRadius;
     const radius =
       this.state.preset === 'GLASS_HOUSE'
         ? 999
-        : blackout
-        ? ARENA_PHYSICS.blackoutVisionRadius
-        : ARENA_PHYSICS.normalVisionRadius;
+        : baseRadius * this.state.customRules.visionScale;
     const radiusSq = radius * radius;
 
     const visible: ArenaPlayerPosition[] = [];
@@ -867,6 +899,7 @@ export class MatchEngine {
         avatar: p.avatarId,
         headgear: p.headgear,
         visorTint: p.visorTint,
+        pet: p.pet,
         isContained: p.isContained,
       });
     }

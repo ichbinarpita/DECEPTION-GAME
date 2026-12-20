@@ -2,7 +2,13 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { AVATAR_COLORS, AVATAR_IDS, COSMETIC_HEADGEAR_IDS, VISOR_TINT_IDS } from '@deception/shared';
+import {
+  AVATAR_COLORS,
+  AVATAR_IDS,
+  COMPANION_PET_IDS,
+  COSMETIC_HEADGEAR_IDS,
+  VISOR_TINT_IDS,
+} from '@deception/shared';
 import { CharacterStage3D } from '../src/arena3d/CharacterStage3D';
 import type { StageCharacterInput } from '../src/arena3d/CharacterStageScene3D';
 import { AgentAvatar } from '../src/components/AgentAvatar';
@@ -23,12 +29,14 @@ export default function LobbyScreen() {
     selectedAvatarColor,
     selectedHeadgear,
     selectedVisorTint,
+    selectedPet,
     setAvatarSelection,
     clearError,
     toggleReady,
     updatePreset,
     updateMapId,
     updateWildcards,
+    updateCustomRules,
     updateRoomVisibility,
     manageBots,
     startMatch,
@@ -40,6 +48,7 @@ export default function LobbyScreen() {
     userId: string;
     name: string;
   } | null>(null);
+  const [showCustomRules, setShowCustomRules] = useState(false);
 
   const squad3D = useMemo<StageCharacterInput[]>(() => {
     if (!lobby) return [];
@@ -49,6 +58,7 @@ export default function LobbyScreen() {
       color: p.avatarColor,
       headgear: p.headgear,
       visorTint: p.visorTint,
+      pet: p.pet,
       isReady: p.isReady,
     }));
   }, [lobby]);
@@ -264,7 +274,7 @@ export default function LobbyScreen() {
                   selectedVisorTint === vt && styles.presetBtnActive,
                 ]}
                 onPress={() =>
-                  void setAvatarSelection(selectedAvatarId, selectedAvatarColor, selectedHeadgear, vt)
+                  void setAvatarSelection(selectedAvatarId, selectedAvatarColor, selectedHeadgear, vt, selectedPet)
                 }
               >
                 <Text style={{ color: selectedVisorTint === vt ? COLORS.amber : COLORS.textMuted, fontSize: 10, fontWeight: '800' }}>
@@ -273,7 +283,103 @@ export default function LobbyScreen() {
               </Pressable>
             ))}
           </View>
+          <Text style={styles.presetDesc}>3D Companion Mini-Drone Pet</Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            {COMPANION_PET_IDS.map((pet) => (
+              <Pressable
+                key={pet}
+                style={[
+                  styles.presetBtn,
+                  { minWidth: 0, flexGrow: 0, paddingVertical: 5, paddingHorizontal: 8 },
+                  selectedPet === pet && styles.presetBtnActive,
+                ]}
+                onPress={() =>
+                  void setAvatarSelection(selectedAvatarId, selectedAvatarColor, selectedHeadgear, selectedVisorTint, pet)
+                }
+              >
+                <Text style={{ color: selectedPet === pet ? COLORS.emerald : COLORS.textMuted, fontSize: 10, fontWeight: '800' }}>
+                  {pet.replace('_', ' ')}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
         </View>
+
+        {isHost && (
+          <View style={styles.card}>
+            <Pressable onPress={() => setShowCustomRules((v) => !v)}>
+              <Text style={[styles.sectionTitle, { color: COLORS.amber }]}>
+                {showCustomRules ? '▾ CUSTOMIZE MATCH RULES (HOST)' : '▸ CUSTOMIZE MATCH RULES (HOST)'}
+              </Text>
+            </Pressable>
+            {showCustomRules && (
+              <View style={{ gap: 8 }}>
+                <Text style={styles.presetDesc}>
+                  Speed: {lobby.customRules.walkSpeedMultiplier.toFixed(1)}x · Mission: {lobby.customRules.missionDurationSec}s · Discuss: {lobby.customRules.discussionDurationSec}s · Vote: {lobby.customRules.votingDurationSec}s · Vision: {lobby.customRules.visionScale.toFixed(2)}x · Forge: {lobby.customRules.forgeChargesPerSaboteur}
+                </Text>
+                <View style={{ flexDirection: 'row', gap: 6 }}>
+                  <Pressable
+                    style={styles.presetBtn}
+                    onPress={() =>
+                      void updateCustomRules({
+                        ...lobby.customRules,
+                        walkSpeedMultiplier: Math.min(1.6, Number((lobby.customRules.walkSpeedMultiplier + 0.2).toFixed(1))),
+                      })
+                    }
+                  >
+                    <Text style={[styles.presetLabel, { textAlign: 'center' }]}>+ Speed</Text>
+                  </Pressable>
+                  <Pressable
+                    style={styles.presetBtn}
+                    onPress={() =>
+                      void updateCustomRules({
+                        ...lobby.customRules,
+                        walkSpeedMultiplier: Math.max(0.8, Number((lobby.customRules.walkSpeedMultiplier - 0.2).toFixed(1))),
+                      })
+                    }
+                  >
+                    <Text style={[styles.presetLabel, { textAlign: 'center' }]}>− Speed</Text>
+                  </Pressable>
+                  <Pressable
+                    style={styles.presetBtn}
+                    onPress={() =>
+                      void updateCustomRules({
+                        ...lobby.customRules,
+                        visionScale: lobby.customRules.visionScale >= 1.3 ? 0.75 : Number((lobby.customRules.visionScale + 0.2).toFixed(2)),
+                      })
+                    }
+                  >
+                    <Text style={[styles.presetLabel, { textAlign: 'center' }]}>Cycle Vision</Text>
+                  </Pressable>
+                </View>
+                <View style={{ flexDirection: 'row', gap: 6 }}>
+                  <Pressable
+                    style={styles.presetBtn}
+                    onPress={() =>
+                      void updateCustomRules({
+                        ...lobby.customRules,
+                        missionDurationSec: lobby.customRules.missionDurationSec >= 150 ? 60 : lobby.customRules.missionDurationSec + 30,
+                      })
+                    }
+                  >
+                    <Text style={[styles.presetLabel, { textAlign: 'center' }]}>Cycle Mission Time</Text>
+                  </Pressable>
+                  <Pressable
+                    style={styles.presetBtn}
+                    onPress={() =>
+                      void updateCustomRules({
+                        ...lobby.customRules,
+                        forgeChargesPerSaboteur: (lobby.customRules.forgeChargesPerSaboteur % 3) + 1,
+                      })
+                    }
+                  >
+                    <Text style={[styles.presetLabel, { textAlign: 'center' }]}>Cycle Forge ({lobby.customRules.forgeChargesPerSaboteur})</Text>
+                  </Pressable>
+                </View>
+              </View>
+            )}
+          </View>
+        )}
 
         {isHost && (
           <View style={styles.card}>

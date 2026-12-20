@@ -2,11 +2,15 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import {
   AVATAR_COLORS,
   AVATAR_IDS,
+  COMPANION_PET_IDS,
+  DEFAULT_CUSTOM_RULES,
   type AvatarId,
   type BotDifficulty,
   type ChaosPreset,
   type ClueReaction,
+  type CompanionPetId,
   type CosmeticHeadgearId,
+  type CustomMatchRules,
   type MapId,
   type RoomVisibility,
   type VisorTintId,
@@ -36,6 +40,7 @@ export interface RoomMember {
   avatarColor: string;
   headgear: CosmeticHeadgearId;
   visorTint: VisorTintId;
+  pet: CompanionPetId;
   joinedAtMs: number;
 }
 
@@ -46,6 +51,7 @@ export interface RoomRecord {
   preset: ChaosPreset;
   mapId: MapId;
   wildcardsEnabled: boolean;
+  customRules: CustomMatchRules;
   botDifficulty: BotDifficulty;
   visibility: RoomVisibility;
   autoFillBots: boolean;
@@ -71,6 +77,7 @@ export interface PublicLobbyState {
   preset: ChaosPreset;
   mapId: MapId;
   wildcardsEnabled: boolean;
+  customRules: CustomMatchRules;
   botDifficulty: BotDifficulty;
   visibility: RoomVisibility;
   autoFillBots: boolean;
@@ -90,6 +97,7 @@ export interface PublicLobbyState {
     avatarColor: string;
     headgear: CosmeticHeadgearId;
     visorTint: VisorTintId;
+    pet: CompanionPetId;
   }>;
 }
 
@@ -223,6 +231,7 @@ export class RoomService {
       preset: room.preset,
       mapId: room.mapId,
       wildcardsEnabled: room.wildcardsEnabled,
+      customRules: { ...room.customRules },
       botDifficulty: room.botDifficulty,
       visibility: room.visibility,
       autoFillBots: room.autoFillBots,
@@ -244,6 +253,7 @@ export class RoomService {
           avatarColor: m.avatarColor,
           headgear: m.headgear,
           visorTint: m.visorTint,
+          pet: m.pet,
         };
       }),
     };
@@ -353,6 +363,7 @@ export class RoomService {
       preset,
       mapId: 'LAST_FACILITY',
       wildcardsEnabled: false,
+      customRules: { ...DEFAULT_CUSTOM_RULES },
       botDifficulty,
       visibility: 'PRIVATE',
       autoFillBots: true,
@@ -374,6 +385,7 @@ export class RoomService {
             avatarColor: hostUser.avatarColor ?? AVATAR_COLORS[0],
             headgear: 'NONE',
             visorTint: 'CYAN',
+            pet: 'NONE',
             joinedAtMs: Date.now(),
           },
         ],
@@ -438,6 +450,7 @@ export class RoomService {
       avatarColor: user.avatarColor ?? AVATAR_COLORS[idx % AVATAR_COLORS.length]!,
       headgear: 'NONE',
       visorTint: 'CYAN',
+      pet: 'NONE',
       joinedAtMs: Date.now(),
     });
     room.memberOrder.push(user.userId);
@@ -475,6 +488,7 @@ export class RoomService {
       avatarColor: AVATAR_COLORS[botIdx % AVATAR_COLORS.length]!,
       headgear: botIdx % 3 === 0 ? 'HEADSET' : botIdx % 3 === 1 ? 'FEDORA' : 'NONE',
       visorTint: botIdx % 2 === 0 ? 'CYAN' : 'AMBER',
+      pet: COMPANION_PET_IDS[botIdx % COMPANION_PET_IDS.length]!,
       joinedAtMs: Date.now(),
     });
     room.memberOrder.push(botId);
@@ -584,7 +598,8 @@ export class RoomService {
     avatarId: AvatarId,
     avatarColor: string,
     headgear?: CosmeticHeadgearId,
-    visorTint?: VisorTintId
+    visorTint?: VisorTintId,
+    pet?: CompanionPetId
   ): RoomRecord {
     const room = this.getRoomByCode(roomCode);
     if (!room) throw new RoomServiceError('ROOM_NOT_FOUND', 'Room not found', 404);
@@ -594,6 +609,24 @@ export class RoomService {
     member.avatarColor = avatarColor;
     if (headgear !== undefined) member.headgear = headgear;
     if (visorTint !== undefined) member.visorTint = visorTint;
+    if (pet !== undefined) member.pet = pet;
+    return room;
+  }
+
+  public setCustomRules(
+    roomCode: string,
+    hostUserId: string,
+    rules: CustomMatchRules
+  ): RoomRecord {
+    const room = this.getRoomByCode(roomCode);
+    if (!room) throw new RoomServiceError('ROOM_NOT_FOUND', 'Room not found', 404);
+    if (room.hostUserId !== hostUserId) {
+      throw new RoomServiceError('FORBIDDEN', 'Only host can customize match rules', 403);
+    }
+    if (room.status !== 'LOBBY') {
+      throw new RoomServiceError('INVALID_PHASE', 'Cannot change rules after match start', 409);
+    }
+    room.customRules = { ...rules };
     return room;
   }
 
@@ -732,6 +765,7 @@ export class RoomService {
         avatarColor: m.avatarColor,
         headgear: m.headgear,
         visorTint: m.visorTint,
+        pet: m.pet,
       };
     });
 
@@ -742,6 +776,7 @@ export class RoomService {
       preset: room.preset,
       mapId: room.mapId,
       wildcardsEnabled: room.wildcardsEnabled,
+      customRules: room.customRules,
       startTimeMs: Date.now(),
       config: options?.config,
       forcedRoles: options?.forcedRoles,

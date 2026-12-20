@@ -120,6 +120,7 @@ export function projectForPlayer(
       avatarColor: p.avatarColor,
       headgear: p.headgear,
       visorTint: p.visorTint,
+      pet: p.pet,
     };
 
     const showRoom =
@@ -175,6 +176,7 @@ export function projectForPlayer(
     pinnedClues,
     clueLinks: state.clueLinks.map((l) => ({ ...l })),
     wildcardsEnabled: state.wildcardsEnabled,
+    customRules: { ...state.customRules },
     lastVoteResolution: state.lastVoteResolution
       ? {
           round: state.lastVoteResolution.round,

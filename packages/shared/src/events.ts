@@ -5,7 +5,9 @@ import type {
   ClueLink,
   ClueReaction,
   ClientMatchSnapshot,
+  CompanionPetId,
   CosmeticHeadgearId,
+  CustomMatchRules,
   DialogueMood,
   EmoteKind,
   MapId,
@@ -28,6 +30,7 @@ export interface PublicLobbySnapshot {
   preset: ChaosPreset;
   mapId: MapId;
   wildcardsEnabled: boolean;
+  customRules: CustomMatchRules;
   botDifficulty: BotDifficulty;
   visibility: RoomVisibility;
   autoFillBots: boolean;
@@ -47,6 +50,7 @@ export interface PublicLobbySnapshot {
     avatarColor: string;
     headgear: CosmeticHeadgearId;
     visorTint: VisorTintId;
+    pet: CompanionPetId;
   }>;
 }
 

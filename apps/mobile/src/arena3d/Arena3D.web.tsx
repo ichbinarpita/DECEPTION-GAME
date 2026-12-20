@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import {
   ARENA_PHYSICS,
   type ArenaPlayerPosition,
+  type CompanionPetId,
   type CosmeticHeadgearId,
   type DataShard3D,
   type MapId,
@@ -27,6 +28,11 @@ export interface Arena3DProps {
   localColor: string;
   localHeadgear?: CosmeticHeadgearId;
   localVisorTint?: VisorTintId;
+  localPet?: CompanionPetId;
+  pixelRatioCap?: number;
+  showNameplates?: boolean;
+  overheadEmotes?: Record<string, string>;
+  onFpsSample?: (fps: number) => void;
   initialRoom: RoomId;
   mapId?: MapId;
   localContained: boolean;
@@ -68,6 +74,11 @@ export function Arena3D({
   localColor,
   localHeadgear = 'NONE',
   localVisorTint = 'CYAN',
+  localPet = 'NONE',
+  pixelRatioCap = 1.5,
+  showNameplates = true,
+  overheadEmotes = {},
+  onFpsSample,
   initialRoom,
   mapId = 'LAST_FACILITY',
   localContained,
@@ -167,7 +178,7 @@ export function Arena3D({
     const width = container.clientWidth || 380;
     const height = container.clientHeight || 360;
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, pixelRatioCap));
     renderer.setSize(width, height, false);
 
     const controller = new FacilityScene3D(
@@ -178,7 +189,8 @@ export function Arena3D({
       localDisplayName,
       mapId,
       localHeadgear,
-      localVisorTint
+      localVisorTint,
+      localPet
     );
     sceneRef.current = controller;
 
@@ -198,6 +210,8 @@ export function Arena3D({
     let lastMs = performance.now();
     let lastSendMs = 0;
     let lastUiMs = 0;
+    let frameCount = 0;
+    let fpsTimerMs = performance.now();
     let lastTerminalId: string | null = null;
 
     const loop = (now: number) => {
@@ -230,6 +244,12 @@ export function Arena3D({
         props.driftActive
       );
       renderer.render(controller.scene, controller.camera);
+      frameCount += 1;
+      if (now - fpsTimerMs >= 1000) {
+        onFpsSample?.(Math.round((frameCount * 1000) / (now - fpsTimerMs)));
+        frameCount = 0;
+        fpsTimerMs = now;
+      }
 
       if (result.moving && !props.localContained) {
         playFootstep(props.soundMuted);
@@ -279,12 +299,14 @@ export function Arena3D({
         container.removeChild(canvas);
       }
     };
-  }, [localPlayerId, localDisplayName, localColor, initialRoom, mapId, localHeadgear, localVisorTint]);
+  }, [localPlayerId, localDisplayName, localColor, initialRoom, mapId, localHeadgear, localVisorTint, localPet, pixelRatioCap]);
 
   return (
     <View style={[styles.container, fullScreen && styles.fullScreen]}>
       <View ref={hostRef as never} style={styles.canvasHost} />
-      <NameplateOverlay nameplates={nameplates} />
+      {showNameplates && (
+        <NameplateOverlay nameplates={nameplates} overheadEmotes={overheadEmotes} />
+      )}
     </View>
   );
 }

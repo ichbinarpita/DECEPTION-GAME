@@ -4,6 +4,7 @@ import { COLORS } from '../theme';
 
 interface VirtualThumbstickProps {
   size?: number;
+  opacity?: number;
   onMoveChange: (vec: { dx: number; dz: number }) => void;
 }
 
@@ -12,6 +13,7 @@ interface VirtualThumbstickProps {
  */
 export function VirtualThumbstick({
   size = 104,
+  opacity = 0.8,
   onMoveChange,
 }: VirtualThumbstickProps) {
   const maxRadius = size * 0.34;
@@ -49,7 +51,7 @@ export function VirtualThumbstick({
       {...panResponder.panHandlers}
       style={[
         styles.pad,
-        { width: size, height: size, borderRadius: size / 2 },
+        { width: size, height: size, borderRadius: size / 2, opacity },
       ]}
     >
       <View

@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import {
   ARENA_PHYSICS,
   type ArenaPlayerPosition,
+  type CompanionPetId,
   type CosmeticHeadgearId,
   type DataShard3D,
   type MapId,
@@ -28,6 +29,11 @@ export interface Arena3DProps {
   localColor: string;
   localHeadgear?: CosmeticHeadgearId;
   localVisorTint?: VisorTintId;
+  localPet?: CompanionPetId;
+  pixelRatioCap?: number;
+  showNameplates?: boolean;
+  overheadEmotes?: Record<string, string>;
+  onFpsSample?: (fps: number) => void;
   initialRoom: RoomId;
   mapId?: MapId;
   localContained: boolean;
@@ -69,6 +75,9 @@ export function Arena3D({
   localColor,
   localHeadgear = 'NONE',
   localVisorTint = 'CYAN',
+  localPet = 'NONE',
+  showNameplates = true,
+  overheadEmotes = {},
   initialRoom,
   mapId = 'LAST_FACILITY',
   localContained,
@@ -209,7 +218,8 @@ export function Arena3D({
       localDisplayName,
       mapId,
       localHeadgear,
-      localVisorTint
+      localVisorTint,
+      localPet
     );
     sceneRef.current = controller;
 
@@ -279,7 +289,9 @@ export function Arena3D({
   return (
     <View style={[styles.container, fullScreen && styles.fullScreen]} onLayout={handleLayout}>
       <GLView style={styles.gl} onContextCreate={handleContextCreate} />
-      <NameplateOverlay nameplates={nameplates} />
+      {showNameplates && (
+        <NameplateOverlay nameplates={nameplates} overheadEmotes={overheadEmotes} />
+      )}
     </View>
   );
 }

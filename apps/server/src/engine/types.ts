@@ -3,7 +3,9 @@ import type {
   ChaosPreset,
   ClueLink,
   ClueReaction,
+  CompanionPetId,
   CosmeticHeadgearId,
+  CustomMatchRules,
   DataShard3D,
   GroundTruthEvent,
   MapId,
@@ -23,6 +25,7 @@ export interface PlayerLobbyInput {
   avatarColor?: string;
   headgear?: CosmeticHeadgearId;
   visorTint?: VisorTintId;
+  pet?: CompanionPetId;
 }
 
 export interface ServerPlayerState {
@@ -32,6 +35,7 @@ export interface ServerPlayerState {
   avatarColor: string;
   headgear: CosmeticHeadgearId;
   visorTint: VisorTintId;
+  pet: CompanionPetId;
   role: RoleId;
   team: Team;
   isConnected: boolean;
@@ -156,6 +160,7 @@ export interface ServerMatchState {
   preset: ChaosPreset;
   mapId: MapId;
   wildcardsEnabled: boolean;
+  customRules: CustomMatchRules;
   round: number;
   maxRounds: number;
   phase: Phase;

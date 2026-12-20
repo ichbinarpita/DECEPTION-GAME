@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { FACILITY_GRAPH } from './facilityGraph.js';
 import {
   AVATAR_IDS,
+  COMPANION_PET_IDS,
   COSMETIC_HEADGEAR_IDS,
   DIALOGUE_MOODS,
   EMOTE_KINDS,
@@ -163,7 +164,17 @@ export const AvatarIdSchema = z.enum(AVATAR_IDS);
 export const AvatarColorSchema = z.string().regex(/^#[0-9A-Fa-f]{6}$/);
 export const CosmeticHeadgearSchema = z.enum(COSMETIC_HEADGEAR_IDS);
 export const VisorTintSchema = z.enum(VISOR_TINT_IDS);
+export const CompanionPetSchema = z.enum(COMPANION_PET_IDS);
 export const EmoteKindSchema = z.enum(EMOTE_KINDS);
+
+export const CustomMatchRulesSchema = z.object({
+  walkSpeedMultiplier: z.number().finite().min(0.8).max(1.6),
+  missionDurationSec: z.number().int().min(60).max(150),
+  discussionDurationSec: z.number().int().min(45).max(120),
+  votingDurationSec: z.number().int().min(15).max(45),
+  visionScale: z.number().finite().min(0.75).max(1.35),
+  forgeChargesPerSaboteur: z.number().int().min(1).max(3),
+});
 
 export const ChatEmoteSchema = z.object({
   clientActionId: ClientActionIdSchema,

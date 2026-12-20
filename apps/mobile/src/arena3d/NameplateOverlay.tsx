@@ -9,32 +9,48 @@ import { COLORS } from '../theme';
  */
 export function NameplateOverlay({
   nameplates,
+  overheadEmotes = {},
 }: {
   nameplates: ProjectedNameplate[];
+  overheadEmotes?: Record<string, string>;
 }) {
   return (
     <View style={styles.layer} pointerEvents="none">
       {nameplates
         .filter((np) => np.visible)
-        .map((np) => (
-          <View
-            key={np.playerId}
-            style={[
-              styles.pill,
-              {
-                left: np.screenX - 48,
-                top: np.screenY - 22,
-                borderColor: np.isContained ? COLORS.cyan : 'rgba(148,163,184,0.35)',
-              },
-            ]}
-          >
-            <View style={[styles.dot, { backgroundColor: np.color }]} />
-            <Text numberOfLines={1} style={styles.name}>
-              {np.displayName}
-            </Text>
-            {np.isContained && <Text style={styles.ghost}>GHOST</Text>}
-          </View>
-        ))}
+        .map((np) => {
+          const emote = overheadEmotes[np.playerId];
+          return (
+            <React.Fragment key={np.playerId}>
+              {emote && (
+                <View
+                  style={[
+                    styles.emotePill,
+                    { left: np.screenX - 32, top: np.screenY - 42 },
+                  ]}
+                >
+                  <Text style={styles.emoteText}>{emote}</Text>
+                </View>
+              )}
+              <View
+                style={[
+                  styles.pill,
+                  {
+                    left: np.screenX - 48,
+                    top: np.screenY - 22,
+                    borderColor: np.isContained ? COLORS.cyan : 'rgba(148,163,184,0.35)',
+                  },
+                ]}
+              >
+                <View style={[styles.dot, { backgroundColor: np.color }]} />
+                <Text numberOfLines={1} style={styles.name}>
+                  {np.displayName}
+                </Text>
+                {np.isContained && <Text style={styles.ghost}>GHOST</Text>}
+              </View>
+            </React.Fragment>
+          );
+        })}
     </View>
   );
 }
@@ -68,5 +84,20 @@ const styles = StyleSheet.create({
     fontSize: 7.5,
     fontWeight: '900',
     letterSpacing: 0.4,
+  },
+  emotePill: {
+    position: 'absolute',
+    width: 64,
+    alignItems: 'center',
+    backgroundColor: COLORS.amber,
+    borderRadius: 2,
+    paddingVertical: 1,
+    paddingHorizontal: 4,
+  },
+  emoteText: {
+    color: '#0A0B0D',
+    fontSize: 8.5,
+    fontWeight: '900',
+    letterSpacing: 0.6,
   },
 });

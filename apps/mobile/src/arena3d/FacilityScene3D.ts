@@ -18,6 +18,7 @@ import {
   isNearTechDesk3D,
   resolveSlidePosition3D,
   type ArenaPlayerPosition,
+  type CompanionPetId,
   type CosmeticHeadgearId,
   type DataShard3D,
   type DoorId,
@@ -30,6 +31,7 @@ import {
 } from '@deception/shared';
 import { createProceduralTextures, type ProceduralTexturePack } from './proceduralTextures';
 import {
+  attachCompanionPet3D,
   attachHeadgear3D,
   createArticulatedAgentRig,
   updateArticulatedRig,
@@ -237,7 +239,8 @@ export class FacilityScene3D {
     localDisplayName = 'You',
     mapId: MapId = 'LAST_FACILITY',
     localHeadgear: CosmeticHeadgearId = 'NONE',
-    localVisorTint: VisorTintId = 'CYAN'
+    localVisorTint: VisorTintId = 'CYAN',
+    localPet: CompanionPetId = 'NONE'
   ) {
     this.localPlayerId = localPlayerId;
     this.mapId = mapId;
@@ -325,7 +328,8 @@ export class FacilityScene3D {
       localColor,
       localDisplayName,
       localHeadgear,
-      localVisorTint
+      localVisorTint,
+      localPet
     );
     localRig.targetX = this.localX;
     localRig.targetZ = this.localZ;
@@ -950,14 +954,21 @@ export class FacilityScene3D {
       let rig = this.agents.get(p.playerId);
       const hg = p.headgear ?? 'NONE';
       const vt = p.visorTint ?? 'CYAN';
+      const pet = p.pet ?? 'NONE';
       if (!rig) {
-        rig = createArticulatedAgentRig(p.avatarColor, p.displayName, hg, vt);
+        rig = createArticulatedAgentRig(p.avatarColor, p.displayName, hg, vt, pet);
         rig.root.position.set(p.x, 0, p.z);
         this.agents.set(p.playerId, rig);
         this.scene.add(rig.root);
-      } else if (rig.currentHeadgear !== hg) {
-        rig.currentHeadgear = hg;
-        attachHeadgear3D(rig.headgearGroup, hg, p.avatarColor);
+      } else {
+        if (rig.currentHeadgear !== hg) {
+          rig.currentHeadgear = hg;
+          attachHeadgear3D(rig.headgearGroup, hg, p.avatarColor);
+        }
+        if (rig.currentPet !== pet) {
+          rig.currentPet = pet;
+          attachCompanionPet3D(rig.petGroup, pet, p.avatarColor);
+        }
       }
       rig.currentVisorTint = vt;
       const tintHex = VISOR_TINT_COLORS[vt] ?? '#2EC4B6';

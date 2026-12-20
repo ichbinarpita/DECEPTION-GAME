@@ -5,7 +5,7 @@ import {
   sanitizeClueCard,
   type ServerMatchState,
 } from '../engine/index.js';
-import { AVATAR_COLORS, AVATAR_IDS, type ClueCard, type RoleId, type RoomId } from '@deception/shared';
+import { AVATAR_COLORS, AVATAR_IDS, DEFAULT_CUSTOM_RULES, type ClueCard, type RoleId, type RoomId } from '@deception/shared';
 
 export interface DailyCaseSuspect {
   id: string;
@@ -91,6 +91,7 @@ export function generateDailyCase(caseDate = getTodayUtcDate()): {
         avatarColor: AVATAR_COLORS[idx % AVATAR_COLORS.length]!,
         headgear: 'NONE' as const,
         visorTint: 'CYAN' as const,
+        pet: 'NONE' as const,
         role: (s.id === saboteur.id ? 'SABOTEUR' : 'INVESTIGATOR') as RoleId,
         team: (s.id === saboteur.id ? 'SABOTEUR' : 'CREW') as 'SABOTEUR' | 'CREW',
         isConnected: true,
@@ -126,6 +127,7 @@ export function generateDailyCase(caseDate = getTodayUtcDate()): {
     preset: 'STANDARD',
     mapId: 'LAST_FACILITY',
     wildcardsEnabled: false,
+    customRules: { ...DEFAULT_CUSTOM_RULES },
     round: 2,
     maxRounds: 3,
     phase: 'DISCUSSION',

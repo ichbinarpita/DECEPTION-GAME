@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   VISOR_TINT_COLORS,
+  type CompanionPetId,
   type CosmeticHeadgearId,
   type VisorTintId,
 } from '@deception/shared';
@@ -23,6 +24,7 @@ export interface ArticulatedAgentRig {
   torsoGroup: THREE.Group;
   headGroup: THREE.Group;
   headgearGroup: THREE.Group;
+  petGroup: THREE.Group;
   leftShoulder: THREE.Group;
   leftElbow: THREE.Group;
   rightShoulder: THREE.Group;
@@ -43,6 +45,7 @@ export interface ArticulatedAgentRig {
   colorHex: string;
   currentHeadgear: CosmeticHeadgearId;
   currentVisorTint: VisorTintId;
+  currentPet: CompanionPetId;
   animState: CharacterAnimState;
   animPhase: number;
   targetX: number;
@@ -189,11 +192,69 @@ export function attachHeadgear3D(
  * Angular helmet, recessed visor + mood-reactive eye bars, armored chest + trims,
  * articulated shoulders/elbows/hands, hips/boots, thruster backpack, & contact shadow.
  */
+export function attachCompanionPet3D(
+  group: THREE.Group,
+  pet: CompanionPetId,
+  accentHex: string
+): void {
+  disposeGroupMeshes(group);
+  if (pet === 'NONE') return;
+
+  const coreMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(accentHex),
+    emissive: new THREE.Color(accentHex),
+    emissiveIntensity: 0.45,
+    roughness: 0.25,
+    metalness: 0.7,
+  });
+  const shellMat = new THREE.MeshStandardMaterial({
+    color: '#1E242E',
+    roughness: 0.4,
+    metalness: 0.75,
+  });
+
+  if (pet === 'ORB_DRONE') {
+    const orb = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 10), shellMat);
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 8), coreMat);
+    eye.position.set(0, 0, 0.16);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.28, 0.025, 6, 18), coreMat);
+    ring.rotation.x = Math.PI / 2;
+    group.add(orb, eye, ring);
+  } else if (pet === 'SCOUT_BOT') {
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.24, 0.24), shellMat);
+    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.08, 0.05), coreMat);
+    visor.position.set(0, 0.02, 0.12);
+    const ant = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.2, 6), coreMat);
+    ant.position.set(0, 0.22, 0);
+    group.add(body, visor, ant);
+  } else if (pet === 'HEX_CUBE') {
+    const cube = new THREE.Mesh(new THREE.OctahedronGeometry(0.22), coreMat);
+    const frame = new THREE.Mesh(
+      new THREE.TorusGeometry(0.26, 0.02, 6, 6),
+      new THREE.MeshBasicMaterial({ color: accentHex, wireframe: true })
+    );
+    group.add(cube, frame);
+  } else if (pet === 'HOLO_CAT') {
+    const mat = new THREE.MeshBasicMaterial({
+      color: accentHex,
+      transparent: true,
+      opacity: 0.62,
+    });
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.17, 10, 10), mat);
+    const earL = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.14, 5), mat);
+    earL.position.set(-0.1, 0.17, 0);
+    const earR = earL.clone();
+    earR.position.x = 0.1;
+    group.add(head, earL, earR);
+  }
+}
+
 export function createArticulatedAgentRig(
   colorHex: string,
   displayName: string,
   headgear: CosmeticHeadgearId = 'NONE',
-  visorTint: VisorTintId = 'CYAN'
+  visorTint: VisorTintId = 'CYAN',
+  pet: CompanionPetId = 'NONE'
 ): ArticulatedAgentRig {
   const root = new THREE.Group();
 
@@ -384,12 +445,19 @@ export function createArticulatedAgentRig(
   headGroup.add(headgearGroup);
   attachHeadgear3D(headgearGroup, headgear, colorHex);
 
+  // Orbiting 3D Companion Mini-Drone Pet
+  const petGroup = new THREE.Group();
+  petGroup.position.set(-0.78, 1.45, -0.45);
+  root.add(petGroup);
+  attachCompanionPet3D(petGroup, pet, tintHex);
+
   return {
     root,
     hipGroup,
     torsoGroup,
     headGroup,
     headgearGroup,
+    petGroup,
     leftShoulder: leftArm.shoulder,
     leftElbow: leftArm.elbow,
     rightShoulder: rightArm.shoulder,
@@ -409,6 +477,7 @@ export function createArticulatedAgentRig(
     colorHex,
     currentHeadgear: headgear,
     currentVisorTint: visorTint,
+    currentPet: pet,
     animState: 'IDLE',
     animPhase: 0,
     targetX: 0,
@@ -602,6 +671,17 @@ export function updateArticulatedRig(
   rig.visorGlassMat.transparent = ghost;
   rig.visorGlassMat.opacity = op;
   rig.shadowDisc.visible = !ghost;
+
+  // Gentle hovering bob + slow orbit for companion drone pet
+  if (rig.petGroup.children.length > 0) {
+    rig.petGroup.visible = !ghost;
+    rig.petGroup.position.set(
+      Math.cos(clockSec * 1.4) * 0.16 - 0.78,
+      1.42 + Math.sin(clockSec * 3.1) * 0.12,
+      Math.sin(clockSec * 1.4) * 0.16 - 0.42
+    );
+    rig.petGroup.rotation.y = clockSec * 1.5;
+  }
 }
 
 export function disposeArticulatedRig(rig: ArticulatedAgentRig): void {

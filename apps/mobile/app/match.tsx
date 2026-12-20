@@ -28,10 +28,18 @@ import {
   IconMic,
   IconMicOff,
   IconRadar,
+  IconSettings,
   IconSpeaker,
   IconSpeakerOff,
   IconTerminal,
 } from '../src/components/GameIcons';
+import { SettingsHub } from '../src/components/SettingsHub';
+import {
+  graphicsPixelRatioCap,
+  joystickSizePx,
+  useSettingsStore,
+  useThemePalette,
+} from '../src/store/settingsStore';
 import { useMatchStore } from '../src/store/matchStore';
 import { COLORS, ROLE_INFO, clueBadgeStyle, formatCountdown } from '../src/theme';
 import { setAmbientMood } from '../src/utils/feedback';
@@ -57,6 +65,7 @@ export default function MatchScreen() {
     soundMuted,
     latestTicker,
     floatingEmotes,
+    overheadEmotes,
     typingPlayers,
     arenaPositions,
     activeCctvRooms,
@@ -67,6 +76,7 @@ export default function MatchScreen() {
     selectedAvatarColor,
     selectedHeadgear,
     selectedVisorTint,
+    selectedPet,
     cameraMode,
     setCameraMode,
     toggleCctv,
@@ -131,6 +141,12 @@ export default function MatchScreen() {
   });
   const [briefingOrbitActive, setBriefingOrbitActive] = useState(false);
   const [hudPttActive, setHudPttActive] = useState(false);
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [showEmoteWheel, setShowEmoteWheel] = useState(false);
+  const [fpsValue, setFpsValue] = useState(60);
+
+  const settings = useSettingsStore();
+  const palette = useThemePalette();
 
   // Dramatic 3-second 3D Spotlight Orbit cutscene on match BRIEFING reveal
   useEffect(() => {
@@ -233,6 +249,11 @@ export default function MatchScreen() {
           localColor={myColor}
           localHeadgear={myPub?.headgear ?? selectedHeadgear}
           localVisorTint={myPub?.visorTint ?? selectedVisorTint}
+          localPet={myPub?.pet ?? selectedPet}
+          pixelRatioCap={graphicsPixelRatioCap(settings.graphicsQuality)}
+          showNameplates={settings.showNameplates}
+          overheadEmotes={overheadEmotes}
+          onFpsSample={setFpsValue}
           initialRoom={snapshot.myState.currentRoom}
           mapId={snapshot.mapId}
           localContained={snapshot.myState.isContained}
@@ -331,8 +352,16 @@ export default function MatchScreen() {
                     {roleInfo.label}
                   </Text>
                   <View style={styles.miniControls}>
+                    {settings.showFps && (
+                      <Text style={{ color: palette.verified, fontSize: 9.5, fontWeight: '800' }}>
+                        {fpsValue} FPS
+                      </Text>
+                    )}
                     <Pressable style={styles.camToggleBtn} onPress={cycleViewMode}>
                       <Text style={styles.camToggleText}>{viewModeLabel}</Text>
+                    </Pressable>
+                    <Pressable onPress={() => setShowSettingsModal(true)}>
+                      <IconSettings size={14} color={palette.accent} />
                     </Pressable>
                     <Pressable onPress={toggleSoundMuted}>
                       {soundMuted ? (
@@ -429,25 +458,77 @@ export default function MatchScreen() {
               )}
             </View>
 
-            <RadarMinimap
-              localX={radarPos.x}
-              localZ={radarPos.z}
-              nextTaskMissionId={
-                !snapshot.myState.isContained ? nextTask?.missionId ?? null : null
-              }
-              blackoutActive={blackoutActive}
-              size={88}
-            />
+            {settings.showMinimap && (
+              <RadarMinimap
+                localX={radarPos.x}
+                localZ={radarPos.z}
+                nextTaskMissionId={
+                  !snapshot.myState.isContained ? nextTask?.missionId ?? null : null
+                }
+                blackoutActive={blackoutActive}
+                size={88}
+              />
+            )}
           </View>
         </SafeAreaView>
 
-        {/* Bottom-Left Floating Virtual Thumbstick */}
-        <View style={styles.floatingThumbstick}>
-          <VirtualThumbstick onMoveChange={setMoveVec} />
+        {/* Floating Virtual Thumbstick (Respects Left/Right Handedness, Size & Opacity) */}
+        <View
+          style={[
+            styles.floatingThumbstick,
+            settings.controlHandedness === 'RIGHT_STICK' && { left: undefined, right: 16 },
+          ]}
+        >
+          <VirtualThumbstick
+            size={joystickSizePx(settings.joystickSize)}
+            opacity={settings.joystickOpacity}
+            onMoveChange={setMoveVec}
+          />
         </View>
 
-        {/* Bottom-Right Floating Context Actions + Push-to-Talk Mic Pill */}
-        <View style={styles.floatingActions}>
+        {/* Bottom Context Actions + Emote Wheel + HOLD/TOGGLE Mic Pill */}
+        <View
+          style={[
+            styles.floatingActions,
+            settings.controlHandedness === 'RIGHT_STICK' && { right: undefined, left: 16, alignItems: 'flex-start' },
+          ]}
+        >
+          {showEmoteWheel && (
+            <View style={{ flexDirection: 'row', gap: 5, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+              {(['WAVE', 'SUS', 'FOLLOW', 'ALERT', 'CHEER'] as const).map((em) => (
+                <Pressable
+                  key={em}
+                  style={{
+                    backgroundColor: palette.glassStrong,
+                    borderWidth: 1,
+                    borderColor: palette.accent,
+                    borderRadius: 2,
+                    paddingHorizontal: 8,
+                    paddingVertical: 5,
+                  }}
+                  onPress={() => {
+                    sendEmote(em);
+                    setShowEmoteWheel(false);
+                  }}
+                >
+                  <Text style={{ color: palette.accent, fontSize: 9.5, fontWeight: '800' }}>{em}</Text>
+                </Pressable>
+              ))}
+            </View>
+          )}
+          <Pressable
+            style={{
+              backgroundColor: palette.glassStrong,
+              borderWidth: 1,
+              borderColor: palette.accent,
+              borderRadius: 3,
+              paddingHorizontal: 10,
+              paddingVertical: 6,
+            }}
+            onPress={() => setShowEmoteWheel((v) => !v)}
+          >
+            <Text style={{ color: palette.accent, fontSize: 10, fontWeight: '800' }}>EMOTES</Text>
+          </Pressable>
           {!snapshot.myState.isContained && (
             <Pressable
               style={{
@@ -461,19 +542,44 @@ export default function MatchScreen() {
                 paddingHorizontal: 11,
                 paddingVertical: 8,
               }}
-              onPressIn={async () => {
-                if (await startVoiceRecording()) {
-                  setHudPttActive(true);
-                  sendVoiceState(true, true);
-                }
-              }}
-              onPressOut={async () => {
-                if (!hudPttActive) return;
-                setHudPttActive(false);
-                sendVoiceState(false, false);
-                const clip = await stopVoiceRecording();
-                if (clip) sendVoiceClip(clip);
-              }}
+              onPress={
+                settings.micMode === 'TOGGLE'
+                  ? async () => {
+                      if (!hudPttActive) {
+                        if (await startVoiceRecording()) {
+                          setHudPttActive(true);
+                          sendVoiceState(true, true);
+                        }
+                      } else {
+                        setHudPttActive(false);
+                        sendVoiceState(false, false);
+                        const clip = await stopVoiceRecording();
+                        if (clip) sendVoiceClip(clip);
+                      }
+                    }
+                  : undefined
+              }
+              onPressIn={
+                settings.micMode === 'HOLD'
+                  ? async () => {
+                      if (await startVoiceRecording()) {
+                        setHudPttActive(true);
+                        sendVoiceState(true, true);
+                      }
+                    }
+                  : undefined
+              }
+              onPressOut={
+                settings.micMode === 'HOLD'
+                  ? async () => {
+                      if (!hudPttActive) return;
+                      setHudPttActive(false);
+                      sendVoiceState(false, false);
+                      const clip = await stopVoiceRecording();
+                      if (clip) sendVoiceClip(clip);
+                    }
+                  : undefined
+              }
             >
               {hudPttActive ? (
                 <IconMic size={14} color={COLORS.text} />
@@ -481,7 +587,7 @@ export default function MatchScreen() {
                 <IconMicOff size={14} color={COLORS.emerald} />
               )}
               <Text style={{ color: hudPttActive ? COLORS.text : COLORS.emerald, fontSize: 10.5, fontWeight: '800' }}>
-                {hudPttActive ? 'TX LIVE' : 'HOLD PTT'}
+                {hudPttActive ? 'TX LIVE' : settings.micMode === 'TOGGLE' ? 'TAP MIC' : 'HOLD PTT'}
               </Text>
             </Pressable>
           )}
@@ -633,6 +739,26 @@ export default function MatchScreen() {
           onClose={() => setActiveMission(null)}
           onSubmit={submitTask}
         />
+
+        {showSettingsModal && (
+          <View
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              backgroundColor: palette.bg,
+            }}
+          >
+            <SafeAreaView style={{ flex: 1 }}>
+              <SettingsHub
+                title="IN-MATCH SETTINGS"
+                onClose={() => setShowSettingsModal(false)}
+              />
+            </SafeAreaView>
+          </View>
+        )}
       </View>
     );
   }

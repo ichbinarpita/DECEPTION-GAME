@@ -1,6 +1,7 @@
 import * as THREE from 'three';
-import type { CosmeticHeadgearId, DialogueMood, VisorTintId } from '@deception/shared';
+import type { CompanionPetId, CosmeticHeadgearId, DialogueMood, VisorTintId } from '@deception/shared';
 import {
+  attachCompanionPet3D,
   attachHeadgear3D,
   createArticulatedAgentRig,
   disposeArticulatedRig,
@@ -17,6 +18,7 @@ export interface StageCharacterInput {
   color: string;
   headgear?: CosmeticHeadgearId;
   visorTint?: VisorTintId;
+  pet?: CompanionPetId;
   isReady?: boolean;
   isWinner?: boolean;
   isContained?: boolean;
@@ -65,6 +67,8 @@ export class CharacterStageScene3D {
   };
   private squadList: StageCharacterInput[] = [];
   private stageAccent = '#2EC4B6';
+  private heroYawOffset = 0;
+  private heroPoseOverride: CharacterAnimState | null = null;
 
   constructor(mode: StageMode3D, aspect = 16 / 9) {
     this.mode = mode;
@@ -159,6 +163,14 @@ export class CharacterStageScene3D {
     this.squadList = list;
   }
 
+  public addHeroRotation(deltaYaw: number): void {
+    this.heroYawOffset += deltaYaw;
+  }
+
+  public triggerHeroPose(pose: CharacterAnimState | null): void {
+    this.heroPoseOverride = pose;
+  }
+
   public resize(width: number, height: number): void {
     if (height <= 0) return;
     this.camera.aspect = width / height;
@@ -168,14 +180,21 @@ export class CharacterStageScene3D {
   private ensureRig(input: StageCharacterInput): ArticulatedAgentRig {
     const hg = input.headgear ?? 'NONE';
     const vt = input.visorTint ?? 'CYAN';
+    const pet = input.pet ?? 'NONE';
     let rig = this.rigs.get(input.id);
     if (!rig) {
-      rig = createArticulatedAgentRig(input.color, input.displayName, hg, vt);
+      rig = createArticulatedAgentRig(input.color, input.displayName, hg, vt, pet);
       this.rigs.set(input.id, rig);
       this.scene.add(rig.root);
-    } else if (rig.currentHeadgear !== hg) {
-      rig.currentHeadgear = hg;
-      attachHeadgear3D(rig.headgearGroup, hg, input.color);
+    } else {
+      if (rig.currentHeadgear !== hg) {
+        rig.currentHeadgear = hg;
+        attachHeadgear3D(rig.headgearGroup, hg, input.color);
+      }
+      if (rig.currentPet !== pet) {
+        rig.currentPet = pet;
+        attachCompanionPet3D(rig.petGroup, pet, input.color);
+      }
     }
     rig.colorHex = input.color;
     rig.displayName = input.displayName;
@@ -238,8 +257,8 @@ export class CharacterStageScene3D {
       if (hero) {
         const rig = this.ensureRig(hero);
         rig.root.position.set(0, 0, 0);
-        rig.root.rotation.y = Math.sin(this.clockSec * 0.45) * 0.5 + 0.15;
-        updateArticulatedRig(rig, dt, this.clockSec, 'IDLE');
+        rig.root.rotation.y = this.heroYawOffset + Math.sin(this.clockSec * 0.4) * 0.12;
+        updateArticulatedRig(rig, dt, this.clockSec, this.heroPoseOverride ?? 'IDLE');
       }
       this.camera.position.x = Math.sin(this.clockSec * 0.25) * 0.7;
       this.camera.position.y = 1.6;

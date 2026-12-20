@@ -12,7 +12,9 @@ import type {
   ClueCard,
   ClueLink,
   ClueReaction,
+  CompanionPetId,
   CosmeticHeadgearId,
+  CustomMatchRules,
   DataShard3D,
   DialogueMood,
   EmoteKind,
@@ -174,9 +176,11 @@ interface MatchStoreState {
   selectedAvatarColor: string;
   selectedHeadgear: CosmeticHeadgearId;
   selectedVisorTint: VisorTintId;
+  selectedPet: CompanionPetId;
   soundMuted: boolean;
   latestTicker: TickerItem | null;
   floatingEmotes: FloatingEmoteItem[];
+  overheadEmotes: Record<string, string>;
   typingPlayers: TypingItem[];
   arenaPositions: ArenaPlayerPosition[];
   activeCctvRooms: RoomId[];
@@ -204,8 +208,10 @@ interface MatchStoreState {
     avatarId: AvatarId,
     avatarColor: string,
     headgear?: CosmeticHeadgearId,
-    visorTint?: VisorTintId
+    visorTint?: VisorTintId,
+    pet?: CompanionPetId
   ) => Promise<void>;
+  updateCustomRules: (rules: CustomMatchRules) => Promise<void>;
   blockUser: (userId: string) => void;
   sendEmote: (emote: EmoteKind) => void;
   sendTyping: (activity: string, isActive: boolean) => void;
@@ -356,9 +362,11 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
     selectedAvatarColor: '#22D3EE',
     selectedHeadgear: 'NONE',
     selectedVisorTint: 'CYAN',
+    selectedPet: 'NONE',
     soundMuted: false,
     latestTicker: null,
     floatingEmotes: [],
+    overheadEmotes: {},
     typingPlayers: [],
     arenaPositions: [],
     activeCctvRooms: [],
@@ -381,14 +389,16 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
     toggleColorblindMode: () =>
       set((state) => ({ colorblindMode: !state.colorblindMode })),
     toggleSoundMuted: () => set((state) => ({ soundMuted: !state.soundMuted })),
-    setAvatarSelection: async (avatarId, avatarColor, headgear, visorTint) => {
+    setAvatarSelection: async (avatarId, avatarColor, headgear, visorTint, pet) => {
       const nextHg = headgear ?? get().selectedHeadgear;
       const nextVt = visorTint ?? get().selectedVisorTint;
+      const nextPet = pet ?? get().selectedPet;
       set({
         selectedAvatarId: avatarId,
         selectedAvatarColor: avatarColor,
         selectedHeadgear: nextHg,
         selectedVisorTint: nextVt,
+        selectedPet: nextPet,
       });
       const { token, serverUrl, lobby } = get();
       if (token && lobby) {
@@ -396,13 +406,29 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
           const res = await apiJson<{ room: PublicLobbySnapshot }>(
             `${normalizeServerUrl(serverUrl)}/rooms/${lobby.roomCode}/avatar`,
             'POST',
-            { avatarId, avatarColor, headgear: nextHg, visorTint: nextVt },
+            { avatarId, avatarColor, headgear: nextHg, visorTint: nextVt, pet: nextPet },
             token
           );
           set({ lobby: res.room });
         } catch {
           // Local selection still applies for next room create/join
         }
+      }
+    },
+
+    updateCustomRules: async (rules) => {
+      const { token, serverUrl, lobby } = get();
+      if (!token || !lobby) return;
+      try {
+        const res = await apiJson<{ room: PublicLobbySnapshot }>(
+          `${normalizeServerUrl(serverUrl)}/rooms/${lobby.roomCode}/rules`,
+          'POST',
+          rules,
+          token
+        );
+        set({ lobby: res.room });
+      } catch (err) {
+        showError(err instanceof Error ? err.message : 'Failed to update custom rules');
       }
     },
     blockUser: (userId) =>
@@ -918,13 +944,21 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
         };
         set((state) => ({
           floatingEmotes: [...state.floatingEmotes.slice(-5), item],
+          overheadEmotes: { ...state.overheadEmotes, [ev.senderId]: ev.emote },
         }));
         playFeedback('chatPing', get().soundMuted);
         setTimeout(() => {
-          set((state) => ({
-            floatingEmotes: state.floatingEmotes.filter((e) => e.id !== item.id),
-          }));
-        }, 2400);
+          set((state) => {
+            const nextOverhead = { ...state.overheadEmotes };
+            if (nextOverhead[ev.senderId] === ev.emote) {
+              delete nextOverhead[ev.senderId];
+            }
+            return {
+              floatingEmotes: state.floatingEmotes.filter((e) => e.id !== item.id),
+              overheadEmotes: nextOverhead,
+            };
+          });
+        }, 2800);
       });
 
       socket.on('chat:typing_update', (ev) => {

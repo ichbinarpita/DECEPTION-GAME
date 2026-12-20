@@ -1,4 +1,4 @@
-import type { AvatarId, CosmeticHeadgearId, RoomId, VisorTintId } from './types.js';
+import type { AvatarId, CompanionPetId, CosmeticHeadgearId, RoomId, VisorTintId } from './types.js';
 import type { DoorId } from './facilityGraph.js';
 
 export interface FloorRect {
@@ -50,6 +50,7 @@ export interface ArenaPlayerPosition {
   avatar: AvatarId;
   headgear?: CosmeticHeadgearId;
   visorTint?: VisorTintId;
+  pet?: CompanionPetId;
   isContained: boolean;
 }
 

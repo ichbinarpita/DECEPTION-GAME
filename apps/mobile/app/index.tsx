@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  PanResponder,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,7 +11,15 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import type { BotDifficulty } from '@deception/shared';
+import {
+  AVATAR_COLORS,
+  AVATAR_IDS,
+  COMPANION_PET_IDS,
+  COSMETIC_HEADGEAR_IDS,
+  VISOR_TINT_IDS,
+  type BotDifficulty,
+} from '@deception/shared';
+import { useThemePalette } from '../src/store/settingsStore';
 import { CharacterStage3D } from '../src/arena3d/CharacterStage3D';
 import type { StageCharacterInput } from '../src/arena3d/CharacterStageScene3D';
 import { DailyCaseModal } from '../src/components/DailyCaseModal';
@@ -29,6 +38,7 @@ import { COLORS, FONTS } from '../src/theme';
 
 export default function HomeScreen() {
   const router = useRouter();
+  const palette = useThemePalette();
   const {
     serverUrl,
     setServerUrl,
@@ -36,10 +46,13 @@ export default function HomeScreen() {
     loading,
     errorBanner,
     dailyStreak,
+    profileSummary,
     colorblindMode,
     selectedAvatarColor,
     selectedHeadgear,
     selectedVisorTint,
+    selectedPet,
+    setAvatarSelection,
     publicRooms,
     fetchPublicRooms,
     quickPlay,
@@ -61,6 +74,38 @@ export default function HomeScreen() {
   const [showHowToPlay, setShowHowToPlay] = useState(false);
   const [showPublicLobbies, setShowPublicLobbies] = useState(false);
   const [showJoinBox, setShowJoinBox] = useState(false);
+  const [heroYawDelta, setHeroYawDelta] = useState(0);
+  const [heroPose, setHeroPose] = useState<'IDLE' | 'VICTORY' | 'TALK' | 'SMUG' | 'ACCUSE' | 'DEFEND' | null>(null);
+
+  const heroPan = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: (_, g) => Math.abs(g.dx) > 4,
+      onPanResponderMove: (_, g) => {
+        setHeroYawDelta(g.vx * 0.09);
+      },
+      onPanResponderRelease: (_, g) => {
+        setHeroYawDelta(0);
+        if (Math.abs(g.dx) < 8 && Math.abs(g.dy) < 8) {
+          const poses = ['VICTORY', 'TALK', 'SMUG', 'ACCUSE', 'DEFEND'] as const;
+          const next = poses[Math.floor(Math.random() * poses.length)]!;
+          setHeroPose(next);
+          setTimeout(() => setHeroPose(null), 1600);
+        }
+      },
+    })
+  ).current;
+
+  const handleRandomizeLook = () => {
+    const aid = AVATAR_IDS[Math.floor(Math.random() * AVATAR_IDS.length)]!;
+    const col = AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)]!;
+    const hg = COSMETIC_HEADGEAR_IDS[Math.floor(Math.random() * COSMETIC_HEADGEAR_IDS.length)]!;
+    const vt = VISOR_TINT_IDS[Math.floor(Math.random() * VISOR_TINT_IDS.length)]!;
+    const pet = COMPANION_PET_IDS[Math.floor(Math.random() * COMPANION_PET_IDS.length)]!;
+    void setAvatarSelection(aid, col, hg, vt, pet);
+    setHeroPose('VICTORY');
+    setTimeout(() => setHeroPose(null), 1200);
+  };
 
   const heroSquad = useMemo<StageCharacterInput[]>(
     () => [
@@ -70,9 +115,10 @@ export default function HomeScreen() {
         color: selectedAvatarColor,
         headgear: selectedHeadgear,
         visorTint: selectedVisorTint,
+        pet: selectedPet,
       },
     ],
-    [user?.displayName, selectedAvatarColor, selectedHeadgear, selectedVisorTint]
+    [user?.displayName, selectedAvatarColor, selectedHeadgear, selectedVisorTint, selectedPet]
   );
 
   const ensureSignedIn = async (): Promise<boolean> => {
@@ -106,28 +152,50 @@ export default function HomeScreen() {
   };
 
   return (
-    <SafeAreaView style={styles.safe}>
+    <SafeAreaView style={[styles.safe, { backgroundColor: palette.bg }]}>
       <ScrollView contentContainerStyle={styles.container}>
-        {/* Full-bleed atmospheric 3D Operative Hero Header */}
-        <View style={styles.heroFrame}>
+        {/* Full-bleed interactive 3D Operative Hero Header (drag to rotate, tap for pose!) */}
+        <View
+          {...heroPan.panHandlers}
+          style={[styles.heroFrame, { borderColor: palette.glassBorder, borderTopColor: palette.primary }]}
+        >
           <CharacterStage3D
             mode="TITLE"
-            height={195}
-            accentColor={COLORS.crimson}
+            height={205}
+            accentColor={palette.primary}
             squad={heroSquad}
+            heroYawDelta={heroYawDelta}
+            heroPose={heroPose}
           />
           <View pointerEvents="none" style={styles.heroOverlay}>
             <View style={styles.stampRow}>
-              <Text style={styles.sectorStamp}>SECTOR 09 // CLASSIFIED</Text>
-              <Text style={styles.verStamp}>BUILD 2.4</Text>
+              <Text style={[styles.sectorStamp, { color: palette.accent }]}>
+                {profileSummary?.rankTitle?.toUpperCase() ?? 'ROOKIE'} · STREAK {dailyStreak}
+              </Text>
+              <Text style={styles.verStamp}>DRAG 360° // TAP POSE</Text>
             </View>
             <View>
-              <Text style={styles.title}>DECEPTION</Text>
-              <Text style={styles.tagline}>
+              <Text style={[styles.title, { color: palette.text }]}>DECEPTION</Text>
+              <Text style={[styles.tagline, { color: palette.textMuted }]}>
                 EVERYONE HAS A SECRET. NOBODY HOLDS THE TRUTH.
               </Text>
             </View>
           </View>
+        </View>
+
+        <View style={{ flexDirection: 'row', gap: 6 }}>
+          <Pressable
+            style={[styles.cfgChip, { borderColor: palette.accent }]}
+            onPress={handleRandomizeLook}
+          >
+            <Text style={[styles.cfgText, { color: palette.accent }]}>RANDOMIZE LOOK</Text>
+          </Pressable>
+          <Pressable
+            style={[styles.cfgChip, { borderColor: palette.verified }]}
+            onPress={() => router.push('/settings')}
+          >
+            <Text style={[styles.cfgText, { color: palette.verified }]}>SETTINGS HUB</Text>
+          </Pressable>
         </View>
 
         {errorBanner && (

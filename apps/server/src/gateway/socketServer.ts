@@ -9,7 +9,9 @@ import {
   BotDifficultySchema,
   ChaosPresetSchema,
   ClientEventSchemas,
+  CompanionPetSchema,
   CosmeticHeadgearSchema,
+  CustomMatchRulesSchema,
   MapIdSchema,
   RoomVisibilitySchema,
   VisorTintSchema,
@@ -55,6 +57,7 @@ const AvatarUpdateSchema = z.object({
   avatarColor: AvatarColorSchema,
   headgear: CosmeticHeadgearSchema.optional(),
   visorTint: VisorTintSchema.optional(),
+  pet: CompanionPetSchema.optional(),
 });
 
 const WildcardsUpdateSchema = z.object({
@@ -650,7 +653,29 @@ export async function createDeceptionServer(
         parsed.data.avatarId,
         parsed.data.avatarColor,
         headgear,
-        visorTint
+        visorTint,
+        parsed.data.pet
+      );
+      emitLobbyUpdate(room);
+      res.json({ room: roomService.toPublicLobby(room) });
+    } catch (err) {
+      sendRoomError(res, err);
+    }
+  });
+
+  app.post('/rooms/:code/rules', (req, res) => {
+    const auth = requireGuestAuth(req, res);
+    if (!auth) return;
+    const parsed = CustomMatchRulesSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
+      return;
+    }
+    try {
+      const room = roomService.setCustomRules(
+        String(req.params.code),
+        auth.userId,
+        parsed.data
       );
       emitLobbyUpdate(room);
       res.json({ room: roomService.toPublicLobby(room) });

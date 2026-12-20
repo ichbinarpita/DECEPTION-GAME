@@ -14,6 +14,8 @@ export interface CharacterStage3DProps {
   accentColor?: string;
   squad?: StageCharacterInput[];
   dialogue?: DialogueStageState;
+  heroYawDelta?: number;
+  heroPose?: 'IDLE' | 'VICTORY' | 'TALK' | 'SMUG' | 'ACCUSE' | 'DEFEND' | null;
 }
 
 export function CharacterStage3D({
@@ -22,6 +24,8 @@ export function CharacterStage3D({
   accentColor = '#2EC4B6',
   squad = [],
   dialogue,
+  heroYawDelta = 0,
+  heroPose = null,
 }: CharacterStage3DProps) {
   const hostRef = useRef<HTMLElement | null>(null);
   const controllerRef = useRef<CharacterStageScene3D | null>(null);
@@ -39,6 +43,16 @@ export function CharacterStage3D({
       controllerRef.current?.setDialogue(dialogue);
     }
   }, [dialogue]);
+
+  useEffect(() => {
+    if (heroYawDelta !== 0) {
+      controllerRef.current?.addHeroRotation(heroYawDelta);
+    }
+  }, [heroYawDelta]);
+
+  useEffect(() => {
+    controllerRef.current?.triggerHeroPose(heroPose);
+  }, [heroPose]);
 
   useEffect(() => {
     const container = hostRef.current;

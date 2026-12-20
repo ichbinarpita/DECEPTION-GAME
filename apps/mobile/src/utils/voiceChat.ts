@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import { useSettingsStore } from '../store/settingsStore';
 
 export interface VoiceClipPayload {
   audioBase64: string;
@@ -14,22 +15,29 @@ let webRecorder: MediaRecorder | null = null;
 let webChunks: Blob[] = [];
 let recordStartedAtMs = 0;
 
+interface NativeRecorderHandle {
+  prepareToRecordAsync?: () => Promise<void>;
+  record?: () => void;
+  stop?: () => Promise<void>;
+  uri?: string | null;
+}
+
+let nativeRecorder: NativeRecorderHandle | null = null;
+
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
   let binary = '';
   for (let i = 0; i < bytes.byteLength; i++) {
     binary += String.fromCharCode(bytes[i]!);
   }
-  if (typeof btoa === 'function') {
-    return btoa(binary);
-  }
-  return '';
+  return typeof btoa === 'function' ? btoa(binary) : '';
 }
 
 /**
- * Dual-platform Phone-Mic Voice Chat utility (ZERO react-native-webrtc crash!):
+ * Complete dual-platform Phone-Mic Voice Chat utility (Expo Go Android/iOS + Web):
  * - Web: navigator.mediaDevices.getUserMedia + MediaRecorder
- * - Android/iOS Expo Go: expo-audio recording permission & graceful fallback
+ * - Native Android/iOS: expo-audio recording + modern expo-file-system File & Paths API
+ *   (new File(uri).base64() to encode clips <= 160KB, and cache-file playback with cleanup)
  */
 export async function startVoiceRecording(): Promise<boolean> {
   try {
@@ -39,7 +47,8 @@ export async function startVoiceRecording(): Promise<boolean> {
       }
       webStream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const preferred =
-        typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        typeof MediaRecorder !== 'undefined' &&
+        MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
           ? 'audio/webm;codecs=opus'
           : 'audio/webm';
       webChunks = [];
@@ -55,11 +64,34 @@ export async function startVoiceRecording(): Promise<boolean> {
       return true;
     }
 
-    // Native Android / iOS Expo Go via expo-audio permission request
-    const ExpoAudio = await import('expo-audio');
+    // Native Android / iOS Expo Go via expo-audio
+    const ExpoAudio = (await import('expo-audio')) as unknown as {
+      requestRecordingPermissionsAsync?: () => Promise<{ granted?: boolean }>;
+      setAudioModeAsync?: (opts: Record<string, unknown>) => Promise<void>;
+      AudioModule?: { AudioRecorder?: new (opts: Record<string, unknown>) => NativeRecorderHandle };
+      RecordingPresets?: { LOW_QUALITY?: Record<string, unknown> };
+    };
     if (typeof ExpoAudio.requestRecordingPermissionsAsync === 'function') {
       const perm = await ExpoAudio.requestRecordingPermissionsAsync();
       if (!perm?.granted) return false;
+    }
+    if (typeof ExpoAudio.setAudioModeAsync === 'function') {
+      await ExpoAudio.setAudioModeAsync({
+        allowsRecording: true,
+        playsInSilentMode: true,
+      }).catch(() => {});
+    }
+    if (ExpoAudio.AudioModule?.AudioRecorder) {
+      const preset = ExpoAudio.RecordingPresets?.LOW_QUALITY ?? {
+        extension: '.m4a',
+        sampleRate: 16000,
+        numberOfChannels: 1,
+        bitRate: 24000,
+      };
+      const rec = new ExpoAudio.AudioModule.AudioRecorder(preset);
+      await rec.prepareToRecordAsync?.();
+      rec.record?.();
+      nativeRecorder = rec;
     }
     recordStartedAtMs = Date.now();
     return true;
@@ -102,6 +134,38 @@ export async function stopVoiceRecording(): Promise<VoiceClipPayload | null> {
         rec.stop();
       });
     }
+
+    // Native Android / iOS stop + encode via modern expo-file-system File API
+    if (nativeRecorder) {
+      const rec = nativeRecorder;
+      nativeRecorder = null;
+      await rec.stop?.();
+      const uri = rec.uri;
+      if (uri) {
+        const fsMod = (await import('expo-file-system')) as unknown as {
+          File?: new (u: string) => {
+            base64: () => Promise<string>;
+            delete?: () => void;
+          };
+        };
+        if (fsMod.File) {
+          const f = new fsMod.File(uri);
+          const b64 = await f.base64();
+          try {
+            f.delete?.();
+          } catch {
+            // Ignore cleanup errors
+          }
+          if (b64 && b64.length >= 16 && b64.length <= MAX_BASE64_LEN) {
+            return {
+              audioBase64: b64,
+              mimeType: 'audio/m4a',
+              durationMs,
+            };
+          }
+        }
+      }
+    }
     return null;
   } catch {
     return null;
@@ -109,28 +173,57 @@ export async function stopVoiceRecording(): Promise<VoiceClipPayload | null> {
 }
 
 /**
- * Plays an incoming voice transmission clip respecting global Deafen / Mute.
+ * Plays an incoming voice transmission clip respecting global Deafen / Mute & voiceVolume.
  */
 export function playVoiceClip(
   clip: { audioBase64: string; mimeType: string },
   mutedOrDeafened: boolean
 ): void {
   if (mutedOrDeafened) return;
+  const s = useSettingsStore.getState();
+  const vol = Math.max(0, Math.min(1, s.masterVolume * s.voiceVolume));
+  if (vol <= 0.02) return;
+
   try {
     if (Platform.OS === 'web' && typeof Audio !== 'undefined') {
       const src = `data:${clip.mimeType};base64,${clip.audioBase64}`;
       const audio = new Audio(src);
-      audio.volume = 0.9;
+      audio.volume = vol;
       void audio.play().catch(() => {});
       return;
     }
+
     void (async () => {
       try {
+        const fsMod = (await import('expo-file-system')) as unknown as {
+          File?: new (dir: unknown, name: string) => {
+            uri: string;
+            write: (data: string, opts?: { encoding?: string }) => void;
+            delete?: () => void;
+          };
+          Paths?: { cache?: unknown };
+        };
         const ExpoAudio = await import('expo-audio');
-        if (typeof ExpoAudio.createAudioPlayer === 'function') {
-          const uri = `data:${clip.mimeType};base64,${clip.audioBase64}`;
-          const p = ExpoAudio.createAudioPlayer({ uri }) as { play?: () => void };
+        if (fsMod.File && fsMod.Paths?.cache && typeof ExpoAudio.createAudioPlayer === 'function') {
+          const ext = clip.mimeType.includes('webm') ? 'webm' : 'm4a';
+          const tempFile = new fsMod.File(
+            fsMod.Paths.cache,
+            `voice_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.${ext}`
+          );
+          tempFile.write(clip.audioBase64, { encoding: 'base64' });
+          const p = ExpoAudio.createAudioPlayer({ uri: tempFile.uri }) as {
+            volume?: number;
+            play?: () => void;
+          };
+          if ('volume' in p) p.volume = vol;
           p.play?.();
+          setTimeout(() => {
+            try {
+              tempFile.delete?.();
+            } catch {
+              // Ignore temp delete failure
+            }
+          }, 15_000);
         }
       } catch {
         // Safe no-op if native runtime cannot decode stream URI

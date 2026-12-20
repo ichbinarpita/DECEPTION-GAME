@@ -11,11 +11,15 @@ export interface FloatingEmoteItem {
 }
 
 const EMOTE_LABELS: Record<EmoteKind, string> = {
-  SUS: '👀 SUS',
-  ALIBI: '🛡 ALIBI',
-  LIAR: '🚨 LIAR',
-  THINK: '🤔 THINK',
-  NICE: '✨ NICE',
+  SUS: 'SUS',
+  ALIBI: 'ALIBI',
+  LIAR: 'LIAR',
+  THINK: 'THINK',
+  NICE: 'NICE',
+  WAVE: 'WAVE',
+  FOLLOW: 'FOLLOW',
+  ALERT: 'ALERT',
+  CHEER: 'CHEER',
 };
 
 function EmoteBubble({ item, index }: { item: FloatingEmoteItem; index: number }) {
