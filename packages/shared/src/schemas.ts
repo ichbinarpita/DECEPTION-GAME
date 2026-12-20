@@ -1,0 +1,144 @@
+import { z } from 'zod';
+import { FACILITY_GRAPH } from './facilityGraph.js';
+
+export const RoomIdSchema = z.enum(FACILITY_GRAPH.nodes);
+
+export const PhaseSchema = z.enum([
+  'LOBBY',
+  'BRIEFING',
+  'MISSION',
+  'EVIDENCE',
+  'DISCUSSION',
+  'VOTING',
+  'RESOLUTION',
+  'ENDED',
+]);
+
+export const ClueTypeSchema = z.enum([
+  'VERIFIED',
+  'INCOMPLETE',
+  'CONTEXTUAL',
+  'ALTERED',
+  'PRIVATE',
+]);
+
+export const TeamSchema = z.enum(['CREW', 'SABOTEUR', 'NEUTRAL']);
+
+export const RoleIdSchema = z.enum([
+  'INVESTIGATOR',
+  'ENGINEER',
+  'SECURITY',
+  'MEDIC',
+  'ANALYST',
+  'SABOTEUR',
+  'WHISTLEBLOWER',
+  'SCAPEGOAT',
+]);
+
+export const ChaosPresetSchema = z.enum([
+  'STANDARD',
+  'PARANOIA',
+  'SPEED_RUN',
+  'DOUBLE_AGENT',
+  'GLASS_HOUSE',
+]);
+
+export const SabotageKindSchema = z.enum([
+  'SENSOR_BLACKOUT',
+  'TIMESTAMP_DRIFT',
+  'BULKHEAD_LOCK',
+]);
+
+export const ClueReactionSchema = z.enum(['VOUCH', 'DOUBT', 'CONTRADICTS']);
+
+const ClientActionIdSchema = z.string().min(1).max(128);
+const IdSchema = z.string().min(1).max(128);
+
+export const RoomReconnectSchema = z.object({
+  reconnectToken: z.string().min(1).max(2048),
+  lastAckSeq: z.number().int().min(0),
+});
+
+export const ActionMoveSchema = z.object({
+  clientActionId: ClientActionIdSchema,
+  targetRoom: RoomIdSchema,
+});
+
+export const ActionTaskSubmitSchema = z.object({
+  clientActionId: ClientActionIdSchema,
+  missionId: IdSchema,
+  solutionHash: z.string().min(1).max(256),
+  elapsedMs: z.number().finite().min(0).max(600_000),
+});
+
+export const ActionSabotageSchema = z.object({
+  clientActionId: ClientActionIdSchema,
+  kind: SabotageKindSchema,
+  targetRoom: RoomIdSchema.optional(),
+});
+
+export const ActionDiagnosticPingSchema = z.object({
+  clientActionId: ClientActionIdSchema,
+  targetRoom: RoomIdSchema,
+});
+
+export const ActionMedicShieldSchema = z.object({
+  clientActionId: ClientActionIdSchema,
+  targetPlayerId: IdSchema,
+});
+
+export const ActionAnalystAuditSchema = z.object({
+  clientActionId: ClientActionIdSchema,
+  clueId: IdSchema,
+});
+
+export const ClueShareSchema = z.object({
+  clientActionId: ClientActionIdSchema,
+  clueId: IdSchema,
+  redactField: z.enum(['actor', 'room', 'timeWindow']).optional(),
+});
+
+export const ClueForgeSchema = z.object({
+  clientActionId: ClientActionIdSchema,
+  clueId: IdSchema,
+  field: z.enum(['actor', 'room']),
+  fakeValue: z.string().min(1).max(128),
+});
+
+export const ClueReactSchema = z.object({
+  clientActionId: ClientActionIdSchema,
+  clueId: IdSchema,
+  reaction: ClueReactionSchema,
+});
+
+export const ChatMessageSchema = z.object({
+  clientActionId: ClientActionIdSchema,
+  text: z.string().trim().min(1).max(280),
+});
+
+export const ChatWhisperSchema = z.object({
+  clientActionId: ClientActionIdSchema,
+  targetPlayerId: IdSchema,
+  text: z.string().trim().min(1).max(280),
+});
+
+export const VoteCastSchema = z.object({
+  clientActionId: ClientActionIdSchema,
+  targetPlayerId: z.union([z.literal('SKIP'), IdSchema]),
+});
+
+export const ClientEventSchemas = {
+  'room:reconnect': RoomReconnectSchema,
+  'action:move': ActionMoveSchema,
+  'action:task_submit': ActionTaskSubmitSchema,
+  'action:sabotage': ActionSabotageSchema,
+  'action:diagnostic_ping': ActionDiagnosticPingSchema,
+  'action:medic_shield': ActionMedicShieldSchema,
+  'action:analyst_audit': ActionAnalystAuditSchema,
+  'clue:share': ClueShareSchema,
+  'clue:forge': ClueForgeSchema,
+  'clue:react': ClueReactSchema,
+  'chat:message': ChatMessageSchema,
+  'chat:whisper': ChatWhisperSchema,
+  'vote:cast': VoteCastSchema,
+} as const;

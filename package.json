@@ -1,0 +1,19 @@
+{
+  "name": "deception-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.0.0",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm --filter @deception/server test",
+    "sim": "pnpm --filter @deception/sim-bot sim"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3"
+  }
+}

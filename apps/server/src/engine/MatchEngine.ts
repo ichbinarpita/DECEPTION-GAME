@@ -1,0 +1,1306 @@
+import {
+  FACILITY_GRAPH,
+  ROLE_TO_TEAM,
+  ROOM_MISSIONS,
+  areRoomsAdjacent,
+  getDoorBetween,
+  type ChaosPreset,
+  type ClientMatchSnapshot,
+  type ClueReaction,
+  type GroundTruthEvent,
+  type GroundTruthEventType,
+  type Phase,
+  type RoomId,
+  type SabotageKind,
+  type ServerClueRecord,
+  type TruthTimelinePayload,
+} from '@deception/shared';
+import { EvidenceEngine } from './EvidenceEngine.js';
+import { buildTruthTimeline, projectForPlayer } from './Projection.js';
+import { SeededRng } from './rng.js';
+import {
+  DEFAULT_BALANCE_CONFIG,
+  SPEED_RUN_PHASE_DURATIONS,
+  getRoleAllocation,
+  type BalanceConfig,
+  type EngineCommandResult,
+  type EngineDomainEvent,
+  type PlayerLobbyInput,
+  type ServerMatchState,
+  type ServerPlayerState,
+  type VoteResolutionSummary,
+} from './types.js';
+
+const MAX_PROCESSED_ACTIONS = 2048;
+
+export interface MatchEngineOptions {
+  matchId: string;
+  players: PlayerLobbyInput[];
+  seed?: number;
+  preset?: ChaosPreset;
+  startTimeMs?: number;
+  config?: Partial<BalanceConfig>;
+  /** Optional explicit role map for deterministic unit testing. */
+  forcedRoles?: Record<string, ServerPlayerState['role']>;
+}
+
+/**
+ * Pure, transport-agnostic authoritative MatchEngine implementing the
+ * 3-round escalating FSM from DECEPTION v2.0 Blueprint.
+ * Zero timers, zero sockets, zero Express dependencies.
+ */
+export class MatchEngine {
+  private readonly rng: SeededRng;
+  private readonly config: BalanceConfig;
+  private readonly evidenceEngine: EvidenceEngine;
+  private readonly state: ServerMatchState;
+  private eventSeq = 0;
+
+  constructor(options: MatchEngineOptions) {
+    if (options.players.length < 4 || options.players.length > 8) {
+      throw new Error(
+        `MatchEngine requires 4-8 players (received ${options.players.length})`
+      );
+    }
+
+    const seed = options.seed ?? 1337;
+    const preset: ChaosPreset = options.preset ?? 'STANDARD';
+    const baseDurations =
+      preset === 'SPEED_RUN'
+        ? SPEED_RUN_PHASE_DURATIONS
+        : DEFAULT_BALANCE_CONFIG.phaseDurations;
+
+    this.config = {
+      ...DEFAULT_BALANCE_CONFIG,
+      ...options.config,
+      sabotageCosts: {
+        ...DEFAULT_BALANCE_CONFIG.sabotageCosts,
+        ...options.config?.sabotageCosts,
+      },
+      sabotageDurationsMs: {
+        ...DEFAULT_BALANCE_CONFIG.sabotageDurationsMs,
+        ...options.config?.sabotageDurationsMs,
+      },
+      phaseDurations: {
+        ...baseDurations,
+        ...options.config?.phaseDurations,
+      },
+    };
+
+    this.rng = new SeededRng(seed);
+    this.evidenceEngine = new EvidenceEngine(this.rng, this.config);
+
+    const startTimeMs = options.startTimeMs ?? 0;
+    const allocation = getRoleAllocation(options.players.length);
+    const shuffledRoles = this.rng.shuffle(allocation.roles);
+
+    const players = new Map<string, ServerPlayerState>();
+    const playerOrder: string[] = [];
+    const privateClueIdsByPlayer = new Map<string, string[]>();
+
+    const allMissionIds = Object.values(ROOM_MISSIONS).flat();
+
+    options.players.forEach((p, idx) => {
+      const role = options.forcedRoles?.[p.playerId] ?? shuffledRoles[idx]!;
+      const team = ROLE_TO_TEAM[role];
+      const assignedMissions = this.rng.shuffle(allMissionIds).slice(0, 3);
+      const startRoom: RoomId =
+        idx % 2 === 0 ? 'HUB' : this.rng.pick(FACILITY_GRAPH.nodes);
+
+      players.set(p.playerId, {
+        playerId: p.playerId,
+        displayName: p.displayName,
+        role,
+        team,
+        isConnected: true,
+        isContained: false,
+        currentRoom: startRoom,
+        transitTargetRoom: null,
+        transitEndsAtMs: null,
+        diagnosticPingAvailable: false,
+        forgeCharges: 0,
+        assignedMissionIds: assignedMissions,
+        completedMissionIds: [],
+        whisperUsedThisRound: false,
+        whisperTargetsAvailable: [],
+        medicShieldUsed: false,
+        analystAuditUsed: false,
+        securityChosenDoor: null,
+        exposedForgeriesCount: 0,
+      });
+      playerOrder.push(p.playerId);
+      privateClueIdsByPlayer.set(p.playerId, []);
+    });
+
+    this.state = {
+      matchId: options.matchId,
+      seq: 0,
+      seed,
+      preset,
+      round: 0,
+      maxRounds: 3,
+      phase: 'LOBBY',
+      startedAtMs: startTimeMs,
+      nowMs: startTimeMs,
+      phaseEndsAtMs: startTimeMs,
+      facilityProgress: 0,
+      missionsCompletedTotal: 0,
+      missionsTargetTotal: this.config.missionTargetOverride ?? allocation.missionsTarget,
+      // Single-Saboteur Compact modes (4-5p) start with boosted Disruption Energy for parity
+      disruptionEnergy:
+        options.players.length <= 5
+          ? Math.min(this.config.maxDisruptionEnergy, this.config.initialDisruptionEnergy + 20)
+          : this.config.initialDisruptionEnergy,
+      players,
+      playerOrder,
+      activeSabotages: [],
+      timestampDriftOffsetsMs: {},
+      groundTruthLog: [],
+      serverClues: new Map(),
+      privateClueIdsByPlayer,
+      pinnedClueIds: [],
+      votesByRound: new Map(),
+      lastVoteResolution: null,
+      voteResolutions: [],
+      medicShieldTargetThisRound: null,
+      coLocationMs: new Map(),
+      processedActionIds: new Set(),
+      processedActionQueue: [],
+      chatLog: [],
+      whisperLog: [],
+      solvabilityStats: {
+        totalForgeries: 0,
+        totalDrifts: 0,
+        anchorsEnsured: 0,
+        violations: 0,
+      },
+      winningTeam: null,
+      winReason: null,
+      endedAtMs: null,
+    };
+  }
+
+  private bumpSeq(): number {
+    this.state.seq += 1;
+    return this.state.seq;
+  }
+
+  private recordGroundTruth(
+    type: GroundTruthEventType,
+    actorId: string,
+    roomId?: RoomId,
+    doorId?: string,
+    meta: Record<string, unknown> = {}
+  ): GroundTruthEvent {
+    this.eventSeq += 1;
+    const ev: GroundTruthEvent = {
+      seq: this.bumpSeq(),
+      eventId: `gt_${this.eventSeq}`,
+      round: this.state.round,
+      timestampMs: this.state.nowMs,
+      type,
+      actorId,
+      meta,
+    };
+    if (roomId !== undefined) ev.roomId = roomId;
+    if (doorId !== undefined) ev.doorId = doorId;
+    this.state.groundTruthLog.push(ev);
+    return ev;
+  }
+
+  private makeDomainEvent(
+    type: EngineDomainEvent['type'],
+    message?: string,
+    data?: Record<string, unknown>
+  ): EngineDomainEvent {
+    const ev: EngineDomainEvent = {
+      type,
+      seq: this.state.seq,
+      round: this.state.round,
+      timestampMs: this.state.nowMs,
+    };
+    if (message !== undefined) ev.message = message;
+    if (data !== undefined) ev.data = data;
+    return ev;
+  }
+
+  private fail(code: string, message: string): EngineCommandResult {
+    return { ok: false, errorCode: code, errorMessage: message, events: [] };
+  }
+
+  /**
+   * Per-match LRU idempotency check (Directive #5).
+   * Returns true if this clientActionId was already processed.
+   */
+  private checkAndMarkActionId(clientActionId: string): boolean {
+    if (this.state.processedActionIds.has(clientActionId)) {
+      return true;
+    }
+    this.state.processedActionIds.add(clientActionId);
+    this.state.processedActionQueue.push(clientActionId);
+    if (this.state.processedActionQueue.length > MAX_PROCESSED_ACTIONS) {
+      const oldest = this.state.processedActionQueue.shift()!;
+      this.state.processedActionIds.delete(oldest);
+    }
+    return false;
+  }
+
+  private isRoomLocked(roomId: RoomId): boolean {
+    return this.state.activeSabotages.some(
+      (sab) =>
+        sab.kind === 'BULKHEAD_LOCK' &&
+        sab.targetRoom === roomId &&
+        sab.endsAtMs > this.state.nowMs
+    );
+  }
+
+  private getPhaseDurationMs(phase: Phase): number {
+    switch (phase) {
+      case 'BRIEFING':
+        return this.config.phaseDurations.briefingMs;
+      case 'MISSION':
+        return this.config.phaseDurations.missionMs;
+      case 'EVIDENCE':
+        return this.config.phaseDurations.evidenceMs;
+      case 'DISCUSSION':
+        return this.config.phaseDurations.discussionMs;
+      case 'VOTING':
+        return this.config.phaseDurations.votingMs;
+      case 'RESOLUTION':
+        return this.config.phaseDurations.resolutionMs;
+      default:
+        return 0;
+    }
+  }
+
+  private transitionTo(phase: Phase, events: EngineDomainEvent[]): void {
+    this.state.phase = phase;
+    this.bumpSeq();
+    const duration = this.getPhaseDurationMs(phase);
+    this.state.phaseEndsAtMs = this.state.nowMs + duration;
+
+    if (phase === 'BRIEFING') {
+      this.state.round = 1;
+    } else if (phase === 'MISSION') {
+      this.state.medicShieldTargetThisRound = null;
+      this.state.lastVoteResolution = null;
+      this.state.coLocationMs.clear();
+      this.state.activeSabotages = this.state.activeSabotages.filter(
+        (s) => s.endsAtMs > this.state.nowMs
+      );
+      for (const pid of this.state.playerOrder) {
+        const p = this.state.players.get(pid)!;
+        p.whisperUsedThisRound = false;
+        p.whisperTargetsAvailable = [];
+        p.transitTargetRoom = null;
+        p.transitEndsAtMs = null;
+        if (p.isContained) {
+          p.diagnosticPingAvailable = true;
+        }
+        // Round 2+ grants Saboteurs 1 Forge Charge per round (max 2 stored)
+        if (p.team === 'SABOTEUR' && !p.isContained && this.state.round >= this.config.forgeUnlockRound) {
+          p.forgeCharges = Math.min(this.config.maxForgeCharges, p.forgeCharges + 1);
+        }
+      }
+    } else if (phase === 'EVIDENCE') {
+      // Snap any in-flight transits to completion before generating telemetry
+      for (const pid of this.state.playerOrder) {
+        const p = this.state.players.get(pid)!;
+        if (p.transitTargetRoom) {
+          const from = p.currentRoom;
+          const to = p.transitTargetRoom;
+          const doorId = getDoorBetween(from, to) ?? undefined;
+          p.currentRoom = to;
+          p.transitTargetRoom = null;
+          p.transitEndsAtMs = null;
+          this.recordGroundTruth('TRANSIT', pid, to, doorId, { from, to, forcedAtPhaseEnd: true });
+        }
+      }
+      const clues = this.evidenceEngine.generateRoundEvidence(this.state);
+      events.push(
+        this.makeDomainEvent('CLUE_ISSUED', `Issued ${clues.length} clues for Round ${this.state.round}`, {
+          count: clues.length,
+        })
+      );
+    } else if (phase === 'VOTING') {
+      if (!this.state.votesByRound.has(this.state.round)) {
+        this.state.votesByRound.set(this.state.round, new Map());
+      }
+    } else if (phase === 'ENDED') {
+      this.state.endedAtMs = this.state.nowMs;
+      events.push(
+        this.makeDomainEvent('MATCH_ENDED', this.state.winReason ?? 'ENDED', {
+          winningTeam: this.state.winningTeam,
+          winReason: this.state.winReason,
+        })
+      );
+      return;
+    }
+
+    events.push(
+      this.makeDomainEvent('PHASE_CHANGED', `Entered ${phase}`, {
+        phase,
+        round: this.state.round,
+        endsAtMs: this.state.phaseEndsAtMs,
+      })
+    );
+  }
+
+  private endMatch(
+    winningTeam: ServerMatchState['winningTeam'],
+    winReason: string,
+    events: EngineDomainEvent[]
+  ): void {
+    this.state.winningTeam = winningTeam;
+    this.state.winReason = winReason;
+    this.transitionTo('ENDED', events);
+  }
+
+  private checkWinConditions(
+    isEndOfResolution: boolean,
+    events: EngineDomainEvent[]
+  ): boolean {
+    if (this.state.phase === 'ENDED') return true;
+
+    let activeCrew = 0;
+    let activeSaboteurs = 0;
+    let whistleblowerWinner: ServerPlayerState | null = null;
+
+    for (const pid of this.state.playerOrder) {
+      const p = this.state.players.get(pid)!;
+      if (p.isContained) continue;
+      if (p.team === 'CREW') activeCrew += 1;
+      if (p.team === 'SABOTEUR') activeSaboteurs += 1;
+      if (p.role === 'WHISTLEBLOWER' && p.exposedForgeriesCount >= 2) {
+        whistleblowerWinner = p;
+      }
+    }
+
+    // Neutral Whistleblower win blocks Saboteur win if triggered first (Section 4)
+    if (whistleblowerWinner && (isEndOfResolution || activeSaboteurs === 0 || activeSaboteurs >= activeCrew)) {
+      this.endMatch('NEUTRAL', 'WHISTLEBLOWER_EXPOSED_FORGERIES', events);
+      return true;
+    }
+
+    if (activeSaboteurs === 0) {
+      this.endMatch('CREW', 'ALL_SABOTEURS_CONTAINED', events);
+      return true;
+    }
+
+    if (this.state.facilityProgress >= 100) {
+      this.endMatch('CREW', 'MISSIONS_COMPLETED', events);
+      return true;
+    }
+
+    if (activeSaboteurs >= activeCrew) {
+      this.endMatch('SABOTEUR', 'SABOTEURS_OUTNUMBER_CREW', events);
+      return true;
+    }
+
+    if (isEndOfResolution && this.state.round >= this.state.maxRounds) {
+      this.endMatch('SABOTEUR', 'TIMER_EXPIRED', events);
+      return true;
+    }
+
+    return false;
+  }
+
+  private resolveVotes(events: EngineDomainEvent[]): VoteResolutionSummary {
+    const roundVotes = this.state.votesByRound.get(this.state.round) ?? new Map();
+    const tallies: Record<string, number> = {};
+    let skipCount = 0;
+
+    for (const [, targetId] of roundVotes.entries()) {
+      if (targetId === 'SKIP') {
+        skipCount += 1;
+        tallies['SKIP'] = skipCount;
+      } else {
+        tallies[targetId] = (tallies[targetId] ?? 0) + 1;
+      }
+    }
+
+    // Find top player vote-getter and check ties
+    let topPlayerId: string | null = null;
+    let topPlayerVotes = 0;
+    let tiedTop = false;
+
+    for (const [targetId, count] of Object.entries(tallies)) {
+      if (targetId === 'SKIP') continue;
+      if (count > topPlayerVotes) {
+        topPlayerVotes = count;
+        topPlayerId = targetId;
+        tiedTop = false;
+      } else if (count === topPlayerVotes && count > 0) {
+        tiedTop = true;
+      }
+    }
+
+    let summary: VoteResolutionSummary;
+
+    if (topPlayerId === null || skipCount > topPlayerVotes) {
+      summary = {
+        round: this.state.round,
+        tallies,
+        topTargetId: skipCount > 0 ? 'SKIP' : null,
+        containedPlayerId: null,
+        outcome: 'SKIP_PLURALITY',
+      };
+    } else if (tiedTop || skipCount === topPlayerVotes) {
+      // Locked Blueprint Rule: Ties result in NO CONTAINMENT.
+      summary = {
+        round: this.state.round,
+        tallies,
+        topTargetId: null,
+        containedPlayerId: null,
+        outcome: 'TIE_SKIP',
+        alertMessage: 'Vote tied. No player Contained.',
+      };
+      events.push(
+        this.makeDomainEvent('PUBLIC_ALERT', 'Vote tied. No player Contained.', {
+          round: this.state.round,
+        })
+      );
+    } else if (this.state.medicShieldTargetThisRound === topPlayerId) {
+      // Locked Blueprint Rule: Medic Shield overrides Containment!
+      const medic = [...this.state.players.values()].find((p) => p.role === 'MEDIC');
+      if (medic) {
+        medic.medicShieldUsed = true;
+      }
+      this.state.medicShieldTargetThisRound = null;
+      summary = {
+        round: this.state.round,
+        tallies,
+        topTargetId: topPlayerId,
+        containedPlayerId: null,
+        outcome: 'MEDIC_SHIELD_OVERRIDE',
+        alertMessage: 'Containment Override Detected.',
+      };
+      events.push(
+        this.makeDomainEvent('PUBLIC_ALERT', 'Containment Override Detected.', {
+          shieldedPlayerId: topPlayerId,
+        })
+      );
+    } else {
+      const target = this.state.players.get(topPlayerId)!;
+      target.isContained = true;
+      target.diagnosticPingAvailable = true;
+      this.recordGroundTruth('CONTAINED', topPlayerId, target.currentRoom, undefined, {
+        round: this.state.round,
+        votes: topPlayerVotes,
+      });
+      summary = {
+        round: this.state.round,
+        tallies,
+        topTargetId: topPlayerId,
+        containedPlayerId: topPlayerId,
+        outcome: 'CONTAINED',
+      };
+      events.push(
+        this.makeDomainEvent('PLAYER_CONTAINED', `${target.displayName} moved to Containment.`, {
+          playerId: topPlayerId,
+          votes: topPlayerVotes,
+        })
+      );
+    }
+
+    this.state.lastVoteResolution = summary;
+    this.state.voteResolutions.push(summary);
+    events.push(this.makeDomainEvent('VOTE_RESOLVED', summary.outcome, { ...summary }));
+    return summary;
+  }
+
+  public startMatch(): EngineCommandResult {
+    if (this.state.phase !== 'LOBBY') {
+      return this.fail('INVALID_PHASE', `Cannot start match from ${this.state.phase}`);
+    }
+    const events: EngineDomainEvent[] = [];
+    this.state.startedAtMs = this.state.nowMs;
+    this.transitionTo('BRIEFING', events);
+    return { ok: true, events };
+  }
+
+  /**
+   * Advances simulation clock to `targetNowMs`, completing transits, ticking
+   * proximity meets & disruption energy, expiring sabotages, and transitioning
+   * phases deterministically.
+   */
+  public tick(targetNowMs: number): EngineDomainEvent[] {
+    if (targetNowMs < this.state.nowMs) return [];
+    const events: EngineDomainEvent[] = [];
+    const deltaMs = targetNowMs - this.state.nowMs;
+
+    if (this.state.phase === 'ENDED' || this.state.phase === 'LOBBY') {
+      this.state.nowMs = targetNowMs;
+      return events;
+    }
+
+    // Regenerate Saboteur Disruption Energy & track co-location during MISSION
+    if (this.state.phase === 'MISSION' && deltaMs > 0) {
+      this.state.disruptionEnergy = Math.min(
+        this.config.maxDisruptionEnergy,
+        this.state.disruptionEnergy +
+          (deltaMs / 1000) * this.config.disruptionEnergyRegenPerSec
+      );
+
+      // Update co-location timers in 500ms-accurate single step
+      for (let i = 0; i < this.state.playerOrder.length; i++) {
+        const a = this.state.players.get(this.state.playerOrder[i]!)!;
+        if (a.isContained || a.transitTargetRoom !== null) continue;
+        for (let j = i + 1; j < this.state.playerOrder.length; j++) {
+          const b = this.state.players.get(this.state.playerOrder[j]!)!;
+          if (b.isContained || b.transitTargetRoom !== null) continue;
+          if (a.currentRoom !== b.currentRoom) continue;
+
+          const key = a.playerId < b.playerId
+            ? `${a.playerId}|${b.playerId}`
+            : `${b.playerId}|${a.playerId}`;
+          const nextMs = (this.state.coLocationMs.get(key) ?? 0) + deltaMs;
+          this.state.coLocationMs.set(key, nextMs);
+
+          if (nextMs >= FACILITY_GRAPH.proximityMeetThresholdMs) {
+            if (!a.whisperTargetsAvailable.includes(b.playerId)) {
+              a.whisperTargetsAvailable.push(b.playerId);
+            }
+            if (!b.whisperTargetsAvailable.includes(a.playerId)) {
+              b.whisperTargetsAvailable.push(a.playerId);
+            }
+          }
+        }
+      }
+    }
+
+    this.state.nowMs = targetNowMs;
+
+    // Complete finished transits
+    for (const pid of this.state.playerOrder) {
+      const p = this.state.players.get(pid)!;
+      if (p.transitTargetRoom !== null && p.transitEndsAtMs !== null && this.state.nowMs >= p.transitEndsAtMs) {
+        const from = p.currentRoom;
+        const to = p.transitTargetRoom;
+        const doorId = getDoorBetween(from, to) ?? undefined;
+        p.currentRoom = to;
+        p.transitTargetRoom = null;
+        p.transitEndsAtMs = null;
+        const ev = this.recordGroundTruth('TRANSIT', pid, to, doorId, { from, to });
+        events.push(
+          this.makeDomainEvent('TRANSIT_COMPLETED', `${p.displayName} arrived at ${to}`, {
+            playerId: pid,
+            from,
+            to,
+            doorId,
+            eventId: ev.eventId,
+          })
+        );
+      }
+    }
+
+    // Expire sabotages (keep TIMESTAMP_DRIFT until calibrated or round resets)
+    this.state.activeSabotages = this.state.activeSabotages.filter(
+      (s) => s.endsAtMs > this.state.nowMs
+    );
+
+    // Phase deadline transitions
+    while ((this.state.phase as Phase) !== 'ENDED' && this.state.nowMs >= this.state.phaseEndsAtMs) {
+      switch (this.state.phase) {
+        case 'BRIEFING':
+          this.transitionTo('MISSION', events);
+          break;
+        case 'MISSION':
+          this.transitionTo('EVIDENCE', events);
+          break;
+        case 'EVIDENCE':
+          this.transitionTo('DISCUSSION', events);
+          break;
+        case 'DISCUSSION':
+          this.transitionTo('VOTING', events);
+          break;
+        case 'VOTING':
+          this.resolveVotes(events);
+          this.transitionTo('RESOLUTION', events);
+          break;
+        case 'RESOLUTION': {
+          const ended = this.checkWinConditions(true, events);
+          if (!ended) {
+            this.state.round += 1;
+            this.state.timestampDriftOffsetsMs = {};
+            this.transitionTo('MISSION', events);
+          }
+          break;
+        }
+        default:
+          break;
+      }
+    }
+
+    return events;
+  }
+
+  public advanceTime(deltaMs: number): EngineDomainEvent[] {
+    return this.tick(this.state.nowMs + Math.max(0, deltaMs));
+  }
+
+  public move(
+    playerId: string,
+    targetRoom: RoomId,
+    clientActionId: string
+  ): EngineCommandResult {
+    if (this.checkAndMarkActionId(clientActionId)) {
+      return { ok: true, duplicate: true, events: [] };
+    }
+    if (this.state.phase !== 'MISSION') {
+      return this.fail('WRONG_PHASE', `Cannot move during ${this.state.phase}`);
+    }
+    const player = this.state.players.get(playerId);
+    if (!player) return this.fail('UNKNOWN_PLAYER', 'Player not found');
+    if (player.isContained) return this.fail('CONTAINED', 'Contained players cannot move');
+    if (player.transitEndsAtMs !== null && this.state.nowMs < player.transitEndsAtMs) {
+      return this.fail('IN_TRANSIT', 'Player is already in transit');
+    }
+    if (player.currentRoom === targetRoom) {
+      return this.fail('SAME_ROOM', 'Already in target room');
+    }
+    if (!areRoomsAdjacent(player.currentRoom, targetRoom)) {
+      return this.fail(
+        'NOT_ADJACENT',
+        `Room ${targetRoom} is not adjacent to ${player.currentRoom}`
+      );
+    }
+    if (this.isRoomLocked(player.currentRoom) || this.isRoomLocked(targetRoom)) {
+      return this.fail('BULKHEAD_LOCKED', 'Corridor sealed by Bulkhead Lock');
+    }
+
+    player.transitTargetRoom = targetRoom;
+    player.transitEndsAtMs = this.state.nowMs + FACILITY_GRAPH.transitDurationMs;
+    this.bumpSeq();
+
+    return {
+      ok: true,
+      events: [
+        this.makeDomainEvent(
+          'TRANSIT_STARTED',
+          `${player.displayName} moving to ${targetRoom}`,
+          {
+            playerId,
+            from: player.currentRoom,
+            to: targetRoom,
+            endsAtMs: player.transitEndsAtMs,
+          }
+        ),
+      ],
+    };
+  }
+
+  public submitTask(
+    playerId: string,
+    missionId: string,
+    solutionHash: string,
+    elapsedMs: number,
+    clientActionId: string
+  ): EngineCommandResult {
+    if (this.checkAndMarkActionId(clientActionId)) {
+      return { ok: true, duplicate: true, events: [] };
+    }
+    if (this.state.phase !== 'MISSION') {
+      return this.fail('WRONG_PHASE', `Cannot submit tasks during ${this.state.phase}`);
+    }
+    const player = this.state.players.get(playerId);
+    if (!player) return this.fail('UNKNOWN_PLAYER', 'Player not found');
+    if (player.isContained) return this.fail('CONTAINED', 'Contained players cannot run missions');
+    if (!solutionHash || solutionHash.trim().length === 0) {
+      return this.fail('INVALID_SOLUTION', 'Missing mission solution hash');
+    }
+    // Engineer gets 20% faster repair threshold
+    const minRequired =
+      player.role === 'ENGINEER'
+        ? Math.floor(this.config.minHumanTaskTimeMs * 0.8)
+        : this.config.minHumanTaskTimeMs;
+    if (elapsedMs < minRequired) {
+      return this.fail(
+        'TOO_FAST',
+        `Elapsed time ${elapsedMs}ms below minimum human threshold ${minRequired}ms`
+      );
+    }
+    if (player.completedMissionIds.includes(missionId)) {
+      return this.fail('ALREADY_COMPLETED', 'Mission already completed');
+    }
+
+    const events: EngineDomainEvent[] = [];
+
+    // Saboteurs and Neutrals can submit tasks that do NOT advance Crew facility progress
+    if (player.team !== 'CREW') {
+      this.recordGroundTruth('TASK_COMPLETE', playerId, player.currentRoom, undefined, {
+        missionId,
+        faked: player.team === 'SABOTEUR',
+        elapsedMs,
+      });
+      events.push(
+        this.makeDomainEvent('TASK_COMPLETED', 'Task submitted', {
+          playerId,
+          missionId,
+          facilityProgress: Math.round(this.state.facilityProgress),
+        })
+      );
+      return { ok: true, events };
+    }
+
+    // Special Engineer hook: Clock Calibration in CONTROL clears TIMESTAMP_DRIFT
+    if (missionId === 'CONTROL_CLOCK_CALIBRATION' && player.currentRoom === 'CONTROL') {
+      this.state.timestampDriftOffsetsMs = {};
+      events.push(
+        this.makeDomainEvent('CLOCK_CALIBRATED', 'Control calibrated facility clocks.', {
+          playerId,
+        })
+      );
+    }
+
+    player.completedMissionIds.push(missionId);
+    this.state.missionsCompletedTotal += 1;
+    this.state.facilityProgress = Math.min(
+      100,
+      this.state.facilityProgress + (1 / this.state.missionsTargetTotal) * 100
+    );
+
+    this.recordGroundTruth('TASK_COMPLETE', playerId, player.currentRoom, undefined, {
+      missionId,
+      elapsedMs,
+      weight: 1,
+    });
+
+    events.push(
+      this.makeDomainEvent('TASK_COMPLETED', `${player.displayName} completed ${missionId}`, {
+        playerId,
+        missionId,
+        facilityProgress: Math.round(this.state.facilityProgress),
+      })
+    );
+
+    this.checkWinConditions(false, events);
+    return { ok: true, events };
+  }
+
+  public triggerSabotage(
+    playerId: string,
+    kind: SabotageKind,
+    targetRoom: RoomId | undefined,
+    clientActionId: string
+  ): EngineCommandResult {
+    if (this.checkAndMarkActionId(clientActionId)) {
+      return { ok: true, duplicate: true, events: [] };
+    }
+    if (this.state.phase !== 'MISSION') {
+      return this.fail('WRONG_PHASE', `Cannot sabotage during ${this.state.phase}`);
+    }
+    const player = this.state.players.get(playerId);
+    if (!player) return this.fail('UNKNOWN_PLAYER', 'Player not found');
+    if (player.team !== 'SABOTEUR') {
+      return this.fail('FORBIDDEN', 'Only Saboteurs can trigger sabotages');
+    }
+    if (player.isContained) {
+      return this.fail('CONTAINED', 'Contained Saboteurs cannot trigger sabotages');
+    }
+
+    const cost = this.config.sabotageCosts[kind];
+    if (this.state.disruptionEnergy < cost) {
+      return this.fail('INSUFFICIENT_ENERGY', `Need ${cost} disruption energy`);
+    }
+
+    const resolvedRoom: RoomId = targetRoom ?? player.currentRoom;
+    const durationMs = this.config.sabotageDurationsMs[kind];
+    this.state.disruptionEnergy -= cost;
+
+    const sabotage = {
+      kind,
+      targetRoom: resolvedRoom,
+      triggeredBy: playerId,
+      startedAtMs: this.state.nowMs,
+      endsAtMs: this.state.nowMs + durationMs,
+    };
+    this.state.activeSabotages.push(sabotage);
+
+    const events: EngineDomainEvent[] = [];
+    if (kind === 'TIMESTAMP_DRIFT') {
+      this.state.timestampDriftOffsetsMs[resolvedRoom] = 30_000;
+      this.state.solvabilityStats.totalDrifts += 1;
+      // Solvability Invariant immediately ensures Crew anchor exists
+      this.evidenceEngine.ensureTimestampDriftAnchor(this.state, resolvedRoom);
+    }
+
+    this.recordGroundTruth('SABOTAGE', playerId, resolvedRoom, undefined, {
+      kind,
+      durationMs,
+    });
+
+    events.push(
+      this.makeDomainEvent('SABOTAGE_TRIGGERED', `${kind} triggered`, {
+        kind,
+        targetRoom: resolvedRoom,
+        endsAtMs: sabotage.endsAtMs,
+      })
+    );
+    return { ok: true, events };
+  }
+
+  public diagnosticPing(
+    playerId: string,
+    targetRoom: RoomId,
+    clientActionId: string
+  ): EngineCommandResult {
+    if (this.checkAndMarkActionId(clientActionId)) {
+      return { ok: true, duplicate: true, events: [] };
+    }
+    if (this.state.phase !== 'MISSION') {
+      return this.fail('WRONG_PHASE', 'Diagnostic Ping only available in MISSION phase');
+    }
+    const player = this.state.players.get(playerId);
+    if (!player) return this.fail('UNKNOWN_PLAYER', 'Player not found');
+    if (!player.isContained) {
+      return this.fail('NOT_CONTAINED', 'Only Contained players use Diagnostic Ping');
+    }
+    if (!player.diagnosticPingAvailable) {
+      return this.fail('PING_USED', 'Diagnostic Ping already used this round');
+    }
+
+    player.diagnosticPingAvailable = false;
+    const ev = this.recordGroundTruth('DIAGNOSTIC_PING', playerId, targetRoom, undefined, {
+      round: this.state.round,
+    });
+    const clue = this.evidenceEngine.createDiagnosticPingClue(
+      this.state,
+      playerId,
+      targetRoom,
+      ev.eventId
+    );
+    return {
+      ok: true,
+      events: [
+        this.makeDomainEvent('DIAGNOSTIC_PING', `Anonymous ping in ${targetRoom}`, {
+          clueId: clue.clueId,
+          targetRoom,
+        }),
+      ],
+    };
+  }
+
+  public setMedicShield(
+    playerId: string,
+    targetPlayerId: string,
+    clientActionId: string
+  ): EngineCommandResult {
+    if (this.checkAndMarkActionId(clientActionId)) {
+      return { ok: true, duplicate: true, events: [] };
+    }
+    if (this.state.phase !== 'VOTING' && this.state.phase !== 'DISCUSSION') {
+      return this.fail('WRONG_PHASE', 'Medic shield only usable during DISCUSSION or VOTING');
+    }
+    const medic = this.state.players.get(playerId);
+    if (!medic) return this.fail('UNKNOWN_PLAYER', 'Player not found');
+    if (medic.role !== 'MEDIC') return this.fail('FORBIDDEN', 'Only Medic can shield');
+    if (medic.isContained) return this.fail('CONTAINED', 'Contained Medic cannot shield');
+    if (medic.medicShieldUsed) return this.fail('SHIELD_USED', 'Medic shield already consumed');
+    const target = this.state.players.get(targetPlayerId);
+    if (!target || target.isContained) {
+      return this.fail('INVALID_TARGET', 'Target player cannot be shielded');
+    }
+
+    this.state.medicShieldTargetThisRound = targetPlayerId;
+    this.bumpSeq();
+    return {
+      ok: true,
+      events: [
+        this.makeDomainEvent('MEDIC_SHIELD_SET', 'Medic shield armed.', {
+          round: this.state.round,
+        }),
+      ],
+    };
+  }
+
+  public analystAudit(
+    playerId: string,
+    clueId: string,
+    clientActionId: string
+  ): EngineCommandResult {
+    if (this.checkAndMarkActionId(clientActionId)) {
+      return { ok: true, duplicate: true, events: [] };
+    }
+    if (this.state.phase !== 'DISCUSSION' && this.state.phase !== 'VOTING') {
+      return this.fail('WRONG_PHASE', 'Analyst audit only usable in DISCUSSION or VOTING');
+    }
+    const analyst = this.state.players.get(playerId);
+    if (!analyst) return this.fail('UNKNOWN_PLAYER', 'Player not found');
+    if (analyst.role !== 'ANALYST') return this.fail('FORBIDDEN', 'Only Analyst can audit');
+    if (analyst.isContained) return this.fail('CONTAINED', 'Contained Analyst cannot audit');
+    if (analyst.analystAuditUsed) return this.fail('AUDIT_USED', 'Audit already used');
+    if (!this.state.pinnedClueIds.includes(clueId)) {
+      return this.fail('NOT_PINNED', 'Can only audit pinned clues');
+    }
+
+    const record = this.state.serverClues.get(clueId);
+    if (!record) return this.fail('UNKNOWN_CLUE', 'Clue not found');
+
+    analyst.analystAuditUsed = true;
+    const status = this.evidenceEngine.auditClue(record);
+    this.bumpSeq();
+    return {
+      ok: true,
+      events: [
+        this.makeDomainEvent('CLUE_AUDITED', `Clue audited: ${status}`, {
+          clueId,
+          status,
+        }),
+      ],
+    };
+  }
+
+  public forgeClue(
+    playerId: string,
+    clueId: string,
+    field: 'actor' | 'room',
+    fakeValue: string,
+    clientActionId: string
+  ): EngineCommandResult {
+    if (this.checkAndMarkActionId(clientActionId)) {
+      return { ok: true, duplicate: true, events: [] };
+    }
+    if (this.state.phase !== 'DISCUSSION' && this.state.phase !== 'EVIDENCE') {
+      return this.fail('WRONG_PHASE', `Cannot forge clue during ${this.state.phase}`);
+    }
+    const player = this.state.players.get(playerId);
+    if (!player) return this.fail('UNKNOWN_PLAYER', 'Player not found');
+    if (player.team !== 'SABOTEUR') {
+      return this.fail('FORBIDDEN', 'Only Saboteurs can forge clues');
+    }
+    if (player.isContained) return this.fail('CONTAINED', 'Contained players cannot forge');
+    if (player.forgeCharges <= 0) {
+      return this.fail('NO_FORGE_CHARGES', 'No Forge Charges remaining');
+    }
+    const owned = this.state.privateClueIdsByPlayer.get(playerId) ?? [];
+    if (!owned.includes(clueId)) {
+      return this.fail('NOT_OWNER', 'You do not hold that clue');
+    }
+
+    player.forgeCharges -= 1;
+    const { forged, anchorClue } = this.evidenceEngine.forgeClue(
+      this.state,
+      playerId,
+      clueId,
+      field,
+      fakeValue
+    );
+
+    this.recordGroundTruth('CLUE_FORGED', playerId, player.currentRoom, undefined, {
+      clueId: forged.clueId,
+      field,
+      fakeValue,
+      originalValue: forged.originalFields?.[field],
+      anchorIssuedClueId: anchorClue?.clueId,
+    });
+
+    const events: EngineDomainEvent[] = [
+      this.makeDomainEvent('CLUE_FORGED', 'Clue forged', {
+        clueId: forged.clueId,
+        anchorIssued: Boolean(anchorClue),
+      }),
+    ];
+    return { ok: true, events };
+  }
+
+  public shareClue(
+    playerId: string,
+    clueId: string,
+    clientActionId: string,
+    redactField?: 'actor' | 'room' | 'timeWindow'
+  ): EngineCommandResult {
+    if (this.checkAndMarkActionId(clientActionId)) {
+      return { ok: true, duplicate: true, events: [] };
+    }
+    if (this.state.phase !== 'DISCUSSION' && this.state.phase !== 'EVIDENCE') {
+      return this.fail('WRONG_PHASE', `Cannot share clue during ${this.state.phase}`);
+    }
+    const player = this.state.players.get(playerId);
+    if (!player) return this.fail('UNKNOWN_PLAYER', 'Player not found');
+    if (player.isContained) return this.fail('CONTAINED', 'Contained players cannot pin clues');
+
+    const owned = this.state.privateClueIdsByPlayer.get(playerId) ?? [];
+    if (!owned.includes(clueId)) {
+      return this.fail('NOT_OWNER', 'You do not own this clue');
+    }
+    const record = this.state.serverClues.get(clueId);
+    if (!record) return this.fail('UNKNOWN_CLUE', 'Clue not found');
+
+    if (redactField) {
+      this.evidenceEngine.redactFieldOnClue(record, redactField);
+    }
+
+    record.provenance.sharedBy = playerId;
+    if (!this.state.pinnedClueIds.includes(clueId)) {
+      this.state.pinnedClueIds.push(clueId);
+    }
+    this.bumpSeq();
+
+    return {
+      ok: true,
+      events: [
+        this.makeDomainEvent('CLUE_SHARED', `${player.displayName} pinned a clue`, {
+          clueId,
+          sharedBy: playerId,
+          isRedacted: Boolean(redactField),
+        }),
+      ],
+    };
+  }
+
+  public reactToClue(
+    playerId: string,
+    clueId: string,
+    reaction: ClueReaction,
+    clientActionId: string
+  ): EngineCommandResult {
+    if (this.checkAndMarkActionId(clientActionId)) {
+      return { ok: true, duplicate: true, events: [] };
+    }
+    if (this.state.phase !== 'DISCUSSION' && this.state.phase !== 'VOTING') {
+      return this.fail('WRONG_PHASE', 'Can only react to clues during DISCUSSION or VOTING');
+    }
+    const player = this.state.players.get(playerId);
+    if (!player) return this.fail('UNKNOWN_PLAYER', 'Player not found');
+    if (player.isContained) return this.fail('CONTAINED', 'Contained players cannot react');
+    if (!this.state.pinnedClueIds.includes(clueId)) {
+      return this.fail('NOT_PINNED', 'Clue is not pinned');
+    }
+    const record = this.state.serverClues.get(clueId);
+    if (!record) return this.fail('UNKNOWN_CLUE', 'Clue not found');
+
+    const bucket = record.reactions[reaction];
+    if (!bucket.includes(playerId)) {
+      bucket.push(playerId);
+      // Track Whistleblower exposing Altered clues via CONTRADICTS reaction
+      if (
+        player.role === 'WHISTLEBLOWER' &&
+        reaction === 'CONTRADICTS' &&
+        record.trueType === 'ALTERED'
+      ) {
+        player.exposedForgeriesCount += 1;
+      }
+    }
+    this.bumpSeq();
+
+    return {
+      ok: true,
+      events: [
+        this.makeDomainEvent('CLUE_REACTED', `${player.displayName} reacted ${reaction}`, {
+          clueId,
+          reaction,
+          playerId,
+        }),
+      ],
+    };
+  }
+
+  public sendChatMessage(
+    playerId: string,
+    text: string,
+    clientActionId: string
+  ): EngineCommandResult {
+    if (this.checkAndMarkActionId(clientActionId)) {
+      return { ok: true, duplicate: true, events: [] };
+    }
+    if (this.state.phase !== 'DISCUSSION' && this.state.phase !== 'VOTING') {
+      return this.fail('WRONG_PHASE', 'Chat only open during DISCUSSION or VOTING');
+    }
+    const player = this.state.players.get(playerId);
+    if (!player) return this.fail('UNKNOWN_PLAYER', 'Player not found');
+    if (player.isContained) return this.fail('CONTAINED', 'Contained players cannot chat');
+
+    this.state.chatLog.push({
+      round: this.state.round,
+      senderId: playerId,
+      text: text.trim().slice(0, 280),
+      sentAtMs: this.state.nowMs,
+    });
+    this.bumpSeq();
+
+    return {
+      ok: true,
+      events: [
+        this.makeDomainEvent('CHAT_MESSAGE', text, { senderId: playerId }),
+      ],
+    };
+  }
+
+  public sendWhisper(
+    playerId: string,
+    targetPlayerId: string,
+    text: string,
+    clientActionId: string
+  ): EngineCommandResult {
+    if (this.checkAndMarkActionId(clientActionId)) {
+      return { ok: true, duplicate: true, events: [] };
+    }
+    if (this.state.phase !== 'DISCUSSION') {
+      return this.fail('WRONG_PHASE', 'Proximity Whispers only allowed during DISCUSSION');
+    }
+    const player = this.state.players.get(playerId);
+    if (!player) return this.fail('UNKNOWN_PLAYER', 'Player not found');
+    if (player.isContained) return this.fail('CONTAINED', 'Contained players cannot whisper');
+    if (player.whisperUsedThisRound) {
+      return this.fail('WHISPER_USED', 'Already used your Proximity Whisper this round');
+    }
+    if (!player.whisperTargetsAvailable.includes(targetPlayerId)) {
+      return this.fail(
+        'NOT_PROXIMITY_MET',
+        'Must share a room for >= 4s with target during Mission phase to whisper'
+      );
+    }
+
+    player.whisperUsedThisRound = true;
+    this.state.whisperLog.push({
+      round: this.state.round,
+      fromPlayerId: playerId,
+      toPlayerId: targetPlayerId,
+      text: text.trim().slice(0, 280),
+      sentAtMs: this.state.nowMs,
+    });
+    this.recordGroundTruth('WHISPER', playerId, player.currentRoom, undefined, {
+      toPlayerId: targetPlayerId,
+    });
+
+    return {
+      ok: true,
+      events: [
+        this.makeDomainEvent('WHISPER_SENT', 'Proximity Whisper delivered', {
+          fromPlayerId: playerId,
+          toPlayerId: targetPlayerId,
+        }),
+      ],
+    };
+  }
+
+  public castVote(
+    playerId: string,
+    targetPlayerId: string | 'SKIP',
+    clientActionId: string
+  ): EngineCommandResult {
+    if (this.checkAndMarkActionId(clientActionId)) {
+      return { ok: true, duplicate: true, events: [] };
+    }
+    if (this.state.phase !== 'VOTING') {
+      return this.fail('WRONG_PHASE', `Cannot vote during ${this.state.phase}`);
+    }
+    const player = this.state.players.get(playerId);
+    if (!player) return this.fail('UNKNOWN_PLAYER', 'Player not found');
+    if (player.isContained) return this.fail('CONTAINED', 'Contained players cannot vote');
+
+    if (targetPlayerId !== 'SKIP') {
+      const target = this.state.players.get(targetPlayerId);
+      if (!target || target.isContained) {
+        return this.fail('INVALID_TARGET', 'Cannot vote for an invalid or contained player');
+      }
+    }
+
+    let roundVotes = this.state.votesByRound.get(this.state.round);
+    if (!roundVotes) {
+      roundVotes = new Map();
+      this.state.votesByRound.set(this.state.round, roundVotes);
+    }
+    if (roundVotes.has(playerId)) {
+      return this.fail('ALREADY_VOTED', 'Player already cast a vote this round');
+    }
+
+    roundVotes.set(playerId, targetPlayerId);
+    this.recordGroundTruth('VOTE_CAST', playerId, undefined, undefined, {
+      round: this.state.round,
+      targetPlayerId,
+    });
+
+    const events: EngineDomainEvent[] = [
+      this.makeDomainEvent('VOTE_CAST', 'Vote locked', {
+        round: this.state.round,
+        totalVotesCast: roundVotes.size,
+      }),
+    ];
+
+    // Resolve immediately when 100% of active players have submitted votes
+    const activeCount = this.state.playerOrder.filter(
+      (pid) => !this.state.players.get(pid)!.isContained
+    ).length;
+    if (roundVotes.size >= activeCount) {
+      this.resolveVotes(events);
+      this.transitionTo('RESOLUTION', events);
+    }
+
+    return { ok: true, events };
+  }
+
+  /**
+   * Strict Zero-Leak projection for outbound client snapshots.
+   */
+  public getSnapshotForPlayer(playerId: string): ClientMatchSnapshot {
+    return projectForPlayer(this.state, playerId);
+  }
+
+  /**
+   * Post-match Ground Truth Reveal (throws if phase !== 'ENDED').
+   */
+  public getTruthTimeline(): TruthTimelinePayload {
+    return buildTruthTimeline(this.state);
+  }
+
+  public getPhase(): Phase {
+    return this.state.phase;
+  }
+
+  public getRound(): number {
+    return this.state.round;
+  }
+
+  public getNowMs(): number {
+    return this.state.nowMs;
+  }
+
+  public getSolvabilityReport() {
+    return this.evidenceEngine.verifySolvabilityInvariant(this.state);
+  }
+
+  public getPinnedServerClues(): ReadonlyArray<ServerClueRecord> {
+    return this.state.pinnedClueIds
+      .map((id) => this.state.serverClues.get(id))
+      .filter((c): c is ServerClueRecord => Boolean(c));
+  }
+
+  /**
+   * KPI telemetry snapshot for packages/sim-bot and automated tests ONLY.
+   * Never transmit this object over any socket.
+   */
+  public getSimulationMetrics() {
+    const roles: Record<string, ServerPlayerState['role']> = {};
+    for (const pid of this.state.playerOrder) {
+      roles[pid] = this.state.players.get(pid)!.role;
+    }
+    const durationMs =
+      (this.state.endedAtMs ?? this.state.nowMs) - this.state.startedAtMs;
+
+    return {
+      matchId: this.state.matchId,
+      playerCount: this.state.playerOrder.length,
+      phase: this.state.phase,
+      winningTeam: this.state.winningTeam,
+      winReason: this.state.winReason,
+      roundsPlayed: this.state.round,
+      durationMs,
+      facilityProgress: Math.round(this.state.facilityProgress),
+      missionsCompletedTotal: this.state.missionsCompletedTotal,
+      missionsTargetTotal: this.state.missionsTargetTotal,
+      voteResolutions: [...this.state.voteResolutions],
+      roles,
+      solvability: this.evidenceEngine.verifySolvabilityInvariant(this.state),
+      solvabilityStats: { ...this.state.solvabilityStats },
+    };
+  }
+
+  /**
+   * White-box state accessor strictly for server-side unit tests.
+   */
+  public __unsafeGetStateForTesting(): ServerMatchState {
+    return this.state;
+  }
+}

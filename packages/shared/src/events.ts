@@ -1,0 +1,66 @@
+import type {
+  ClueCard,
+  ClueReaction,
+  ClientMatchSnapshot,
+  Phase,
+  RoomId,
+  SabotageKind,
+  TruthTimelinePayload,
+} from './types.js';
+
+export interface ClientToServerEvents {
+  'room:reconnect': (p: { reconnectToken: string; lastAckSeq: number }) => void;
+  'action:move': (p: { clientActionId: string; targetRoom: RoomId }) => void;
+  'action:task_submit': (p: {
+    clientActionId: string;
+    missionId: string;
+    solutionHash: string;
+    elapsedMs: number;
+  }) => void;
+  'action:sabotage': (p: {
+    clientActionId: string;
+    kind: SabotageKind;
+    targetRoom?: RoomId;
+  }) => void;
+  'action:diagnostic_ping': (p: { clientActionId: string; targetRoom: RoomId }) => void;
+  'action:medic_shield': (p: { clientActionId: string; targetPlayerId: string }) => void;
+  'action:analyst_audit': (p: { clientActionId: string; clueId: string }) => void;
+  'clue:share': (p: {
+    clientActionId: string;
+    clueId: string;
+    redactField?: 'actor' | 'room' | 'timeWindow';
+  }) => void;
+  'clue:forge': (p: {
+    clientActionId: string;
+    clueId: string;
+    field: 'actor' | 'room';
+    fakeValue: string;
+  }) => void;
+  'clue:react': (p: {
+    clientActionId: string;
+    clueId: string;
+    reaction: ClueReaction;
+  }) => void;
+  'chat:message': (p: { clientActionId: string; text: string }) => void;
+  'chat:whisper': (p: {
+    clientActionId: string;
+    targetPlayerId: string;
+    text: string;
+  }) => void;
+  'vote:cast': (p: { clientActionId: string; targetPlayerId: string | 'SKIP' }) => void;
+}
+
+export interface ServerToClientEvents {
+  'match:snapshot': (snapshot: ClientMatchSnapshot) => void;
+  'match:phase_change': (p: { phase: Phase; round: number; endsAtMs: number }) => void;
+  'clue:received': (clue: ClueCard) => void;
+  'pinboard:updated': (pinnedClue: ClueCard) => void;
+  'chat:broadcast': (p: { senderId: string; text: string; sentAtMs: number }) => void;
+  'chat:whisper_received': (p: {
+    fromPlayerId: string;
+    text: string;
+    sentAtMs: number;
+  }) => void;
+  'match:error': (p: { clientActionId?: string; code: string; message: string }) => void;
+  'match:truth_timeline': (p: TruthTimelinePayload) => void;
+}
