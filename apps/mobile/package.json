@@ -9,7 +9,8 @@
     "web": "expo start --web",
     "build": "tsc -p tsconfig.json --noEmit",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "export:web": "expo export --platform web"
+    "export:web": "expo export --platform web",
+    "eas-build-post-install": "cd ../.. && pnpm --filter @deception/shared build"
   },
   "dependencies": {
     "@deception/shared": "workspace:*",

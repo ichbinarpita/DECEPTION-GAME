@@ -110,10 +110,17 @@ export interface LeaderboardRow {
 }
 
 /**
- * Auto-detects PC's LAN IP when running inside native Expo Go (replaces Metro
- * port 8081 with backend port 3001). Defaults cleanly to localhost on Web.
+ * Resolves the default backend server URL:
+ * 1) EXPO_PUBLIC_SERVER_URL (set for cloud APK / production web builds)
+ * 2) Current browser hostname on port 3001 (Expo Web dev)
+ * 3) Auto-detected PC LAN IP on port 3001 (Expo Go native dev)
  */
 function detectDefaultServerUrl(): string {
+  const envUrl =
+    typeof process !== 'undefined' ? process.env?.EXPO_PUBLIC_SERVER_URL?.trim() : undefined;
+  if (envUrl && envUrl.length > 0) {
+    return envUrl.replace(/\/+$/, '');
+  }
   if (Platform.OS === 'web') {
     if (typeof window !== 'undefined' && window.location?.hostname) {
       return `http://${window.location.hostname}:3001`;
@@ -162,6 +169,8 @@ interface MatchStoreState {
   whisperMessages: ChatItem[];
   connected: boolean;
   loading: boolean;
+  serverStatus: 'IDLE' | 'WAKING' | 'READY' | 'ERROR';
+  serverStatusMessage: string | null;
   errorBanner: string | null;
   alertBanner: string | null;
   myVoteTarget: string | 'SKIP' | null;
@@ -231,6 +240,7 @@ interface MatchStoreState {
   fetchLeaderboard: () => Promise<void>;
 
   loginGuest: (displayName: string) => Promise<boolean>;
+  wakeServer: (maxAttempts?: number) => Promise<boolean>;
   createRoom: (preset?: ChaosPreset) => Promise<boolean>;
   startSoloMatch: (
     targetSize: 4 | 6,
@@ -348,6 +358,8 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
     whisperMessages: [],
     connected: false,
     loading: false,
+    serverStatus: 'IDLE',
+    serverStatusMessage: null,
     errorBanner: null,
     alertBanner: null,
     myVoteTarget: null,
@@ -440,6 +452,45 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
         whisperMessages: state.whisperMessages.filter((m) => m.senderId !== userId),
       })),
 
+    wakeServer: async (maxAttempts = 4) => {
+      const base = normalizeServerUrl(get().serverUrl);
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        set({
+          serverStatus: 'WAKING',
+          serverStatusMessage:
+            attempt === 1
+              ? 'CONNECTING / WAKING SERVER...'
+              : `WAKING CLOUD SERVER... (RETRY ${attempt}/${maxAttempts})`,
+        });
+        try {
+          const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const timer = controller ? setTimeout(() => controller.abort(), 10_000) : null;
+          const res = await fetch(`${base}/health`, {
+            method: 'GET',
+            ...(controller ? { signal: controller.signal } : {}),
+          });
+          if (timer) clearTimeout(timer);
+          if (res.ok) {
+            const data = (await res.json().catch(() => ({}))) as { status?: string; ok?: boolean };
+            if (data.status === 'ok' || data.ok) {
+              set({ serverStatus: 'READY', serverStatusMessage: null });
+              return true;
+            }
+          }
+        } catch {
+          // Server may be spinning up from free-tier sleep; wait and retry cleanly
+        }
+        if (attempt < maxAttempts) {
+          await new Promise((resolve) => setTimeout(resolve, 2500));
+        }
+      }
+      set({
+        serverStatus: 'ERROR',
+        serverStatusMessage: 'Server unreachable. Check URL or try again in 30s.',
+      });
+      return false;
+    },
+
     loginGuest: async (displayName) => {
       const cleaned = displayName.trim();
       if (cleaned.length < 2) {
@@ -454,10 +505,43 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
           'POST',
           { displayName: cleaned }
         );
-        set({ user: res.user, token: res.token, loading: false });
+        set({
+          user: res.user,
+          token: res.token,
+          loading: false,
+          serverStatus: 'READY',
+          serverStatusMessage: null,
+        });
         return true;
-      } catch (err) {
-        showError(err instanceof Error ? err.message : 'Unable to reach server');
+      } catch (firstErr) {
+        // Attempt graceful cloud-server wake ping via GET /health before surfacing an error
+        const awake = await get().wakeServer(3);
+        if (awake) {
+          try {
+            const res = await apiJson<{ user: AuthUser; token: string }>(
+              `${base}/auth/guest`,
+              'POST',
+              { displayName: cleaned }
+            );
+            set({
+              user: res.user,
+              token: res.token,
+              loading: false,
+              serverStatus: 'READY',
+              serverStatusMessage: null,
+            });
+            return true;
+          } catch (retryErr) {
+            showError(retryErr instanceof Error ? retryErr.message : 'Unable to reach server');
+            set({ loading: false });
+            return false;
+          }
+        }
+        showError(
+          firstErr instanceof Error
+            ? `Waking cloud server timed out — ${firstErr.message}`
+            : 'Unable to reach server'
+        );
         set({ loading: false });
         return false;
       }

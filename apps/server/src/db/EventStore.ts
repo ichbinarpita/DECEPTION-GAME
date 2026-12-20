@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   getRankForXp,
   getUnlockedCosmetics,
@@ -437,6 +440,33 @@ export class InMemoryEventStore implements EventStore {
   }
 }
 
+function shouldUseSsl(databaseUrl: string): boolean {
+  const lower = databaseUrl.toLowerCase();
+  if (lower.includes('sslmode=disable')) return false;
+  if (
+    lower.includes('localhost') ||
+    lower.includes('127.0.0.1') ||
+    lower.includes('::1')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function resolveSchemaSqlPath(): string {
+  const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.join(moduleDir, 'schema.sql'),
+    path.resolve(moduleDir, '../../src/db/schema.sql'),
+    path.resolve(process.cwd(), 'src/db/schema.sql'),
+    path.resolve(process.cwd(), 'apps/server/src/db/schema.sql'),
+  ];
+  for (const p of candidates) {
+    if (existsSync(p)) return p;
+  }
+  throw new Error('Could not locate schema.sql for automatic database migration.');
+}
+
 /**
  * PostgreSQL append-only EventStore implementation matching Section 10 schema.
  */
@@ -445,7 +475,18 @@ export class PostgresEventStore implements EventStore {
   private readonly pool: pg.Pool;
 
   constructor(databaseUrl: string) {
-    this.pool = new pg.Pool({ connectionString: databaseUrl });
+    this.pool = new pg.Pool({
+      connectionString: databaseUrl,
+      ...(shouldUseSsl(databaseUrl)
+        ? { ssl: { rejectUnauthorized: false } }
+        : {}),
+    });
+  }
+
+  public async migrate(): Promise<void> {
+    const schemaPath = resolveSchemaSqlPath();
+    const sql = readFileSync(schemaPath, 'utf8');
+    await this.pool.query(sql);
   }
 
   async createGuestUser(displayName: string): Promise<StoredUser> {
@@ -836,5 +877,6 @@ export async function createEventStore(databaseUrl?: string): Promise<EventStore
     return new InMemoryEventStore();
   }
   const pgStore = new PostgresEventStore(databaseUrl);
+  await pgStore.migrate();
   return pgStore;
 }

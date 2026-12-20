@@ -149,6 +149,28 @@ function extractBearerToken(req: Request): string | null {
   return header.slice('Bearer '.length).trim();
 }
 
+function resolveCorsOrigin(): cors.CorsOptions['origin'] {
+  const raw = process.env.CORS_ORIGIN?.trim();
+  if (!raw || raw === '*') {
+    return '*';
+  }
+  const allowed = raw
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (allowed.length === 0 || allowed.includes('*')) {
+    return '*';
+  }
+  return (origin, callback) => {
+    // Allow native mobile / curl / server-to-server requests with no Origin header
+    if (!origin || allowed.includes(origin)) {
+      callback(null, true);
+      return;
+    }
+    callback(new Error(`Origin ${origin} not allowed by CORS`));
+  };
+}
+
 export async function createDeceptionServer(
   options: DeceptionServerOptions = {}
 ): Promise<DeceptionServerHandle> {
@@ -156,6 +178,7 @@ export async function createDeceptionServer(
   const eventStore = await createEventStore(options.databaseUrl);
   const app = express();
   const httpServer = createServer(app);
+  const corsOrigin = resolveCorsOrigin();
 
   const emitLobbyUpdate = (room: RoomRecord): void => {
     io.to(`room:${room.roomCode}`).emit('lobby:updated', roomService.toPublicLobby(room));
@@ -163,7 +186,7 @@ export async function createDeceptionServer(
 
   app.use(
     cors({
-      origin: '*',
+      origin: corsOrigin,
       methods: ['GET', 'POST', 'OPTIONS'],
       allowedHeaders: ['Content-Type', 'Authorization'],
     })
@@ -171,7 +194,7 @@ export async function createDeceptionServer(
   app.use(express.json({ limit: '64kb' }));
 
   const io = new SocketIOServer<ClientToServerEvents, ServerToClientEvents>(httpServer, {
-    cors: { origin: '*', methods: ['GET', 'POST'] },
+    cors: { origin: corsOrigin, methods: ['GET', 'POST'] },
   });
 
   const rateLimiter = new TokenBucketRateLimiter(
@@ -375,8 +398,10 @@ export async function createDeceptionServer(
 
   // --- REST API ---
   app.get('/health', (_req, res) => {
-    res.json({
+    res.status(200).json({
+      status: 'ok',
       ok: true,
+      uptimeSec: Math.round(process.uptime()),
       dbMode: eventStore.mode,
       activeRooms: roomService.getActiveRoomCount(),
     });

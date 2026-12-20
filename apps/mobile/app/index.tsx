@@ -44,6 +44,9 @@ export default function HomeScreen() {
     setServerUrl,
     user,
     loading,
+    serverStatus,
+    serverStatusMessage,
+    wakeServer,
     errorBanner,
     dailyStreak,
     profileSummary,
@@ -198,6 +201,15 @@ export default function HomeScreen() {
           </Pressable>
         </View>
 
+        {serverStatus === 'WAKING' && serverStatusMessage && (
+          <View style={[styles.panel, { flexDirection: 'row', alignItems: 'center', gap: 10, borderColor: COLORS.amber }]}>
+            <ActivityIndicator size="small" color={COLORS.amber} />
+            <Text style={[styles.cfgText, { color: COLORS.amber }]}>
+              {serverStatusMessage}
+            </Text>
+          </View>
+        )}
+
         {errorBanner && (
           <Pressable style={styles.errorBox} onPress={clearError}>
             <Text style={styles.errorText}>ERR // {errorBanner}</Text>
@@ -226,10 +238,17 @@ export default function HomeScreen() {
 
         {showServerConfig && (
           <View style={styles.panel}>
-            <Text style={styles.fieldLabel}>SERVER ENDPOINT (LAN / WI-FI)</Text>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Text style={styles.fieldLabel}>SERVER ENDPOINT (CLOUD / LAN)</Text>
+              <Pressable onPress={() => void wakeServer(2)}>
+                <Text style={[styles.refreshLink, { color: serverStatus === 'READY' ? COLORS.emerald : COLORS.amber }]}>
+                  {serverStatus === 'WAKING' ? 'PINGING...' : serverStatus === 'READY' ? 'ONLINE ✓' : 'PING SERVER'}
+                </Text>
+              </Pressable>
+            </View>
             <TextInput
               style={styles.monoInput}
-              placeholder="http://192.168.1.x:3001"
+              placeholder="https://your-server.onrender.com"
               placeholderTextColor={COLORS.textDim}
               autoCapitalize="none"
               autoCorrect={false}
