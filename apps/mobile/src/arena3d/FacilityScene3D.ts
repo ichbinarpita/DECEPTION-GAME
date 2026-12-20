@@ -66,10 +66,18 @@ interface PooledParticle {
   maxLife: number;
 }
 
+export type CameraMode3D = 'CLOSE' | 'OVERHEAD';
+
 interface DoorVisual {
   doorId: DoorId;
   from: RoomId;
   to: RoomId;
+  x: number;
+  z: number;
+  isNS: boolean;
+  leftLeaf: THREE.Mesh;
+  rightLeaf: THREE.Mesh;
+  openAmount: number;
   barrier: THREE.Mesh;
   frameMat: THREE.MeshStandardMaterial;
 }
@@ -249,10 +257,14 @@ export class FacilityScene3D {
   private readonly fog: THREE.FogExp2;
   private readonly ambientLight: THREE.AmbientLight;
   private readonly followLight: THREE.PointLight;
+  private readonly flashlightTargetLight: THREE.PointLight;
+  private readonly strobeLight: THREE.PointLight;
+  private readonly visorCone: THREE.Mesh;
   private readonly agents = new Map<string, AgentRig>();
   private readonly doors: DoorVisual[] = [];
   private readonly terminals: TerminalVisual[] = [];
   private readonly roomLights: Array<{ light: THREE.PointLight; baseIntensity: number }> = [];
+  private readonly animatedProps: Array<{ update: (t: number, dt: number) => void }> = [];
   private readonly dustPool: PooledParticle[] = [];
   private readonly sparkPool: PooledParticle[] = [];
   private readonly projVec = new THREE.Vector3();
@@ -264,6 +276,7 @@ export class FacilityScene3D {
   private clockSec = 0;
   private dustCooldown = 0;
   private sparkCooldown = 0;
+  private cameraMode: CameraMode3D = 'CLOSE';
 
   constructor(
     localPlayerId: string,
@@ -283,20 +296,44 @@ export class FacilityScene3D {
     this.scene.fog = this.fog;
 
     this.camera = new THREE.PerspectiveCamera(48, aspect, 0.5, 110);
-    this.camera.position.set(this.localX, 13.5, this.localZ + 11.5);
-    this.camera.lookAt(this.localX, 0.6, this.localZ);
+    this.camera.position.set(this.localX, 7.6, this.localZ + 9.2);
+    this.camera.lookAt(this.localX, 0.9, this.localZ);
 
-    // Sci-fi moody lighting + player torch light for Fog-of-War
-    this.ambientLight = new THREE.AmbientLight('#94A3B8', 0.85);
+    // Sci-fi moody lighting + player torch + visor flashlight cone + emergency strobe
+    this.ambientLight = new THREE.AmbientLight('#94A3B8', 0.8);
     this.scene.add(this.ambientLight);
 
-    const dirLight = new THREE.DirectionalLight('#E2E8F0', 1.1);
+    const dirLight = new THREE.DirectionalLight('#E2E8F0', 1.15);
     dirLight.position.set(16, 28, 18);
     this.scene.add(dirLight);
 
-    this.followLight = new THREE.PointLight('#22D3EE', 16, 20, 1.3);
-    this.followLight.position.set(this.localX, 4.5, this.localZ);
+    this.followLight = new THREE.PointLight('#22D3EE', 15, 20, 1.3);
+    this.followLight.position.set(this.localX, 4.2, this.localZ);
     this.scene.add(this.followLight);
+
+    this.flashlightTargetLight = new THREE.PointLight('#BAE6FD', 0, 14, 1.2);
+    this.scene.add(this.flashlightTargetLight);
+
+    this.strobeLight = new THREE.PointLight('#F43F5E', 0, 26, 1.1);
+    this.strobeLight.position.set(0, 6.2, 0);
+    this.scene.add(this.strobeLight);
+
+    // Soft translucent directional visor flashlight cone attached to local player facing yaw
+    const coneGeo = new THREE.ConeGeometry(2.3, 6.2, 16, 1, true);
+    coneGeo.rotateX(Math.PI / 2);
+    coneGeo.translate(0, 0, 3.3);
+    this.visorCone = new THREE.Mesh(
+      coneGeo,
+      new THREE.MeshBasicMaterial({
+        color: '#7DD3FC',
+        transparent: true,
+        opacity: 0.08,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    this.visorCone.position.set(this.localX, 1.05, this.localZ);
+    this.scene.add(this.visorCone);
 
     this.buildEnvironment();
     this.buildParticlePools();
@@ -319,7 +356,10 @@ export class FacilityScene3D {
     grid.position.y = -0.18;
     env.add(grid);
 
-    // 6 Neon-trimmed rooms with distinct soft role atmosphere lighting
+    // 6 Neon-trimmed rooms with distinct soft role atmosphere lighting + rich interiors
+    const pillarTransforms: THREE.Matrix4[] = [];
+    const tmpDummy = new THREE.Object3D();
+
     for (const room of Object.values(ROOM_LAYOUTS_3D)) {
       const atmColor = ROOM_ATMOSPHERE_COLOR[room.roomId];
       addFloorSlab(env, room.bounds, '#111827', atmColor);
@@ -329,9 +369,35 @@ export class FacilityScene3D {
       light.position.set(room.center.x, 4.2, room.center.z);
       env.add(light);
       this.roomLights.push({ light, baseIntensity: 11 });
+
+      // Collect ribbed bulkhead pillars for single InstancedMesh draw call
+      const { minX, maxX, minZ } = room.bounds;
+      for (const px of [minX + 1.2, maxX - 1.2]) {
+        tmpDummy.position.set(px, 1.1, minZ + 0.35);
+        tmpDummy.updateMatrix();
+        pillarTransforms.push(tmpDummy.matrix.clone());
+      }
     }
 
-    // Corridors + 8 Glowing Sensor Doors (D1–D8)
+    // Single InstancedMesh for sci-fi ribbed bulkhead pillars (ultra-low draw calls!)
+    if (pillarTransforms.length > 0) {
+      const ribGeo = new THREE.BoxGeometry(0.45, 2.2, 0.45);
+      const ribMat = new THREE.MeshStandardMaterial({
+        color: '#334155',
+        roughness: 0.45,
+        metalness: 0.6,
+      });
+      const ribInst = new THREE.InstancedMesh(ribGeo, ribMat, pillarTransforms.length);
+      pillarTransforms.forEach((m, i) => ribInst.setMatrixAt(i, m));
+      ribInst.instanceMatrix.needsUpdate = true;
+      env.add(ribInst);
+    }
+
+    // Build detailed low-poly procedural interiors for all 6 rooms
+    this.buildRoomInteriors(env);
+
+    // Corridors + 8 Twin Sliding Sci-Fi Bulkhead Doors (D1–D8)
+    const leafGeo = new THREE.BoxGeometry(0.24, 2.1, 1.72);
     for (const cor of CORRIDOR_LAYOUTS_3D) {
       for (const rect of cor.rects) {
         addFloorSlab(env, rect, '#0D1424');
@@ -344,32 +410,50 @@ export class FacilityScene3D {
       });
 
       const isNS = cor.doorPos.orientation === 'NS';
-      const postA = new THREE.Mesh(new THREE.BoxGeometry(0.28, 2.2, 0.28), frameMat);
+      const postA = new THREE.Mesh(new THREE.BoxGeometry(0.32, 2.4, 0.32), frameMat);
       const postB = postA.clone();
       if (isNS) {
-        postA.position.set(cor.doorPos.x, 1.1, cor.doorPos.z - 1.8);
-        postB.position.set(cor.doorPos.x, 1.1, cor.doorPos.z + 1.8);
+        postA.position.set(cor.doorPos.x, 1.2, cor.doorPos.z - 1.9);
+        postB.position.set(cor.doorPos.x, 1.2, cor.doorPos.z + 1.9);
       } else {
-        postA.position.set(cor.doorPos.x - 1.8, 1.1, cor.doorPos.z);
-        postB.position.set(cor.doorPos.x + 1.8, 1.1, cor.doorPos.z);
+        postA.position.set(cor.doorPos.x - 1.9, 1.2, cor.doorPos.z);
+        postB.position.set(cor.doorPos.x + 1.9, 1.2, cor.doorPos.z);
       }
       const lintel = new THREE.Mesh(
-        new THREE.BoxGeometry(isNS ? 0.32 : 3.9, 0.26, isNS ? 3.9 : 0.32),
+        new THREE.BoxGeometry(isNS ? 0.36 : 4.1, 0.28, isNS ? 4.1 : 0.36),
         frameMat
       );
-      lintel.position.set(cor.doorPos.x, 2.2, cor.doorPos.z);
+      lintel.position.set(cor.doorPos.x, 2.4, cor.doorPos.z);
       env.add(postA, postB, lintel);
+
+      // Twin sliding armored bulkhead leaves
+      const leafMat = new THREE.MeshStandardMaterial({
+        color: '#1E293B',
+        roughness: 0.35,
+        metalness: 0.78,
+        emissive: '#0EA5E9',
+        emissiveIntensity: 0.12,
+      });
+      const leftLeaf = new THREE.Mesh(leafGeo, leafMat);
+      const rightLeaf = new THREE.Mesh(leafGeo, leafMat);
+      if (!isNS) {
+        leftLeaf.rotation.y = Math.PI / 2;
+        rightLeaf.rotation.y = Math.PI / 2;
+      }
+      leftLeaf.position.set(cor.doorPos.x, 1.05, cor.doorPos.z);
+      rightLeaf.position.set(cor.doorPos.x, 1.05, cor.doorPos.z);
+      env.add(leftLeaf, rightLeaf);
 
       // Solid red laser barrier shown when BULKHEAD_LOCK seals the connected room
       const barrier = new THREE.Mesh(
-        new THREE.BoxGeometry(isNS ? 0.18 : 3.6, 1.9, isNS ? 3.6 : 0.18),
+        new THREE.BoxGeometry(isNS ? 0.18 : 3.6, 2.0, isNS ? 3.6 : 0.18),
         new THREE.MeshBasicMaterial({
           color: new THREE.Color('#F43F5E'),
           transparent: true,
-          opacity: 0.58,
+          opacity: 0.6,
         })
       );
-      barrier.position.set(cor.doorPos.x, 1.0, cor.doorPos.z);
+      barrier.position.set(cor.doorPos.x, 1.05, cor.doorPos.z);
       barrier.visible = false;
       env.add(barrier);
 
@@ -377,6 +461,12 @@ export class FacilityScene3D {
         doorId: cor.doorId,
         from: cor.from,
         to: cor.to,
+        x: cor.doorPos.x,
+        z: cor.doorPos.z,
+        isNS,
+        leftLeaf,
+        rightLeaf,
+        openAmount: 0,
         barrier,
         frameMat,
       });
@@ -427,6 +517,176 @@ export class FacilityScene3D {
         baseColor: t.color,
       });
     }
+  }
+
+  private buildRoomInteriors(env: THREE.Group): void {
+    const metalMat = new THREE.MeshStandardMaterial({
+      color: '#1E293B',
+      roughness: 0.38,
+      metalness: 0.7,
+    });
+    const darkPanelMat = new THREE.MeshStandardMaterial({
+      color: '#0F172A',
+      roughness: 0.5,
+      metalness: 0.5,
+    });
+
+    // 1. HUB — Octagonal centerpiece console + cutaway ceiling frame beams
+    const hubPlinth = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.75, 2.1, 0.8, 8),
+      metalMat
+    );
+    hubPlinth.position.set(0, 0.4, 0.8);
+    env.add(hubPlinth);
+    const hubHolo = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.55),
+      new THREE.MeshStandardMaterial({
+        color: '#60A5FA',
+        emissive: '#38BDF8',
+        emissiveIntensity: 0.9,
+        transparent: true,
+        opacity: 0.85,
+      })
+    );
+    hubHolo.position.set(0, 1.65, 0.8);
+    env.add(hubHolo);
+    this.animatedProps.push({
+      update: (t, dt) => {
+        hubHolo.rotation.y += dt * 1.1;
+        hubHolo.position.y = 1.65 + Math.sin(t * 2.4) * 0.12;
+      },
+    });
+
+    // 2. POWER — Spinning glowing reactor core + rotating energy rings + conduits
+    const pC = ROOM_LAYOUTS_3D.POWER.center;
+    const reactorCore = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.75, 0.95, 2.4, 12),
+      new THREE.MeshStandardMaterial({
+        color: '#EF4444',
+        emissive: '#F59E0B',
+        emissiveIntensity: 0.95,
+      })
+    );
+    reactorCore.position.set(pC.x, 1.2, pC.z - 0.5);
+    env.add(reactorCore);
+
+    const ringGeo = new THREE.TorusGeometry(1.45, 0.08, 8, 24);
+    const ringMat = new THREE.MeshStandardMaterial({
+      color: '#F59E0B',
+      emissive: '#EF4444',
+      emissiveIntensity: 0.85,
+    });
+    const r1 = new THREE.Mesh(ringGeo, ringMat);
+    r1.position.set(pC.x, 1.4, pC.z - 0.5);
+    const r2 = r1.clone();
+    env.add(r1, r2);
+    this.animatedProps.push({
+      update: (_t, dt) => {
+        reactorCore.rotation.y += dt * 0.8;
+        r1.rotation.x += dt * 1.4;
+        r1.rotation.y += dt * 0.9;
+        r2.rotation.z -= dt * 1.3;
+        r2.rotation.x += dt * 0.5;
+      },
+    });
+
+    // 3. CONTROL — Curved command console + glowing screens + server racks
+    const cC = ROOM_LAYOUTS_3D.CONTROL.center;
+    const desk = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.9, 1.1), metalMat);
+    desk.position.set(cC.x, 0.45, cC.z - 1.2);
+    env.add(desk);
+    const screenMat = new THREE.MeshStandardMaterial({
+      color: '#22D3EE',
+      emissive: '#22D3EE',
+      emissiveIntensity: 0.75,
+    });
+    for (let i = -1; i <= 1; i++) {
+      const scr = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.65, 0.1), screenMat);
+      scr.position.set(cC.x + i * 1.2, 1.25, cC.z - 1.4);
+      scr.rotation.y = -i * 0.22;
+      env.add(scr);
+    }
+    const rack = new THREE.Mesh(new THREE.BoxGeometry(0.9, 2.2, 1.2), darkPanelMat);
+    rack.position.set(cC.x - 3.6, 1.1, cC.z - 2.2);
+    env.add(rack);
+
+    // 4. LAB — Vertical cryo-containment tubes with suspended cores
+    const lC = ROOM_LAYOUTS_3D.LAB.center;
+    const cryoMat = new THREE.MeshStandardMaterial({
+      color: '#A78BFA',
+      emissive: '#8B5CF6',
+      emissiveIntensity: 0.55,
+      transparent: true,
+      opacity: 0.55,
+    });
+    for (let i = -1; i <= 1; i++) {
+      const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.48, 2.5, 12), cryoMat);
+      tube.position.set(lC.x + i * 1.65, 1.25, lC.z - 1.4);
+      env.add(tube);
+      const core = new THREE.Mesh(
+        new THREE.SphereGeometry(0.22, 10, 10),
+        new THREE.MeshBasicMaterial({ color: '#E9D5FF' })
+      );
+      core.position.set(lC.x + i * 1.65, 1.25, lC.z - 1.4);
+      env.add(core);
+      this.animatedProps.push({
+        update: (t) => {
+          core.position.y = 1.25 + Math.sin(t * 2.2 + i) * 0.35;
+        },
+      });
+    }
+
+    // 5. MEDICAL — Med-bay pods with hovering emerald scan rings
+    const mC = ROOM_LAYOUTS_3D.MEDICAL.center;
+    const scanRings: THREE.Mesh[] = [];
+    for (const dx of [-2.1, 2.1]) {
+      const pod = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.55, 2.2), metalMat);
+      pod.position.set(mC.x + dx, 0.28, mC.z - 0.6);
+      env.add(pod);
+      const scan = new THREE.Mesh(
+        new THREE.TorusGeometry(0.62, 0.05, 6, 18),
+        new THREE.MeshBasicMaterial({ color: '#10B981' })
+      );
+      scan.rotation.x = Math.PI / 2;
+      scan.position.set(mC.x + dx, 0.9, mC.z - 0.6);
+      env.add(scan);
+      scanRings.push(scan);
+    }
+    this.animatedProps.push({
+      update: (t) => {
+        scanRings.forEach((s, idx) => {
+          s.position.y = 0.72 + ((Math.sin(t * 2 + idx) + 1) / 2) * 0.85;
+        });
+      },
+    });
+
+    // 6. SECURITY — Surveillance screen wall + rotating overhead amber scanner
+    const sC = ROOM_LAYOUTS_3D.SECURITY.center;
+    const camWall = new THREE.Mesh(new THREE.BoxGeometry(4.2, 1.8, 0.35), darkPanelMat);
+    camWall.position.set(sC.x, 1.35, sC.z - 3.9);
+    env.add(camWall);
+    const secMat = new THREE.MeshStandardMaterial({
+      color: '#F59E0B',
+      emissive: '#F59E0B',
+      emissiveIntensity: 0.75,
+    });
+    for (let i = -1; i <= 1; i++) {
+      const mon = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.68, 0.08), secMat);
+      mon.position.set(sC.x + i * 1.25, 1.45, sC.z - 3.7);
+      env.add(mon);
+    }
+    const scannerArm = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.14, 0.22), secMat);
+    scannerArm.position.set(sC.x, 2.85, sC.z);
+    env.add(scannerArm);
+    this.animatedProps.push({
+      update: (_t, dt) => {
+        scannerArm.rotation.y += dt * 1.6;
+      },
+    });
+  }
+
+  public setCameraMode(mode: CameraMode3D): void {
+    this.cameraMode = mode;
   }
 
   private buildParticlePools(): void {
@@ -613,11 +873,36 @@ export class FacilityScene3D {
     }
     if (this.dustCooldown <= 0) this.dustCooldown = 0.14;
 
-    // 3. Door laser barriers & electrical sparks during BULKHEAD_LOCK / BLACKOUT / DRIFT
+    // 3. Twin Sliding Bulkhead Doors, laser barriers, strobe & sparks
     this.sparkCooldown -= dt;
+    const anySabotage = blackoutActive || driftActive || lockedRooms.size > 0;
     const doorPulse = 0.45 + 0.25 * Math.sin(this.clockSec * 9);
     for (const d of this.doors) {
       const sealed = lockedRooms.has(d.from) || lockedRooms.has(d.to);
+
+      // Slide twin doors open when any visible player is within 3.2 units
+      let playerNear = false;
+      if (!sealed) {
+        for (const rig of this.agents.values()) {
+          if (!rig.root.visible) continue;
+          const dist = Math.hypot(rig.root.position.x - d.x, rig.root.position.z - d.z);
+          if (dist <= 3.2) {
+            playerNear = true;
+            break;
+          }
+        }
+      }
+      const targetOpen = sealed ? 0 : playerNear ? 1 : 0;
+      d.openAmount += (targetOpen - d.openAmount) * Math.min(1, dt * 8);
+      const slideOffset = 0.86 + d.openAmount * 1.02;
+      if (d.isNS) {
+        d.leftLeaf.position.set(d.x, 1.05, d.z - slideOffset);
+        d.rightLeaf.position.set(d.x, 1.05, d.z + slideOffset);
+      } else {
+        d.leftLeaf.position.set(d.x - slideOffset, 1.05, d.z);
+        d.rightLeaf.position.set(d.x + slideOffset, 1.05, d.z);
+      }
+
       d.barrier.visible = sealed;
       if (sealed) {
         (d.barrier.material as THREE.MeshBasicMaterial).opacity = doorPulse;
@@ -627,9 +912,26 @@ export class FacilityScene3D {
           this.spawnSpark(d.barrier.position.x, 1.3, d.barrier.position.z);
         }
       } else {
-        d.frameMat.color.set('#22D3EE');
-        d.frameMat.emissive.set('#22D3EE');
+        d.frameMat.color.set(anySabotage ? '#F59E0B' : '#22D3EE');
+        d.frameMat.emissive.set(anySabotage ? '#F59E0B' : '#22D3EE');
       }
+    }
+
+    // Animate room interior machinery (reactor rings, cryo cores, med scan rings, radar arm)
+    for (const ap of this.animatedProps) {
+      ap.update(this.clockSec, dt);
+    }
+
+    // Rotating red emergency strobe during any active sabotage
+    if (anySabotage) {
+      this.strobeLight.intensity = Math.max(0, Math.sin(this.clockSec * 10)) * 24;
+      this.strobeLight.position.set(
+        this.localX + Math.cos(this.clockSec * 4.5) * 4,
+        6,
+        this.localZ + Math.sin(this.clockSec * 4.5) * 4
+      );
+    } else {
+      this.strobeLight.intensity = 0;
     }
     if ((blackoutActive || driftActive) && this.sparkCooldown <= 0) {
       this.spawnSpark(
@@ -690,23 +992,38 @@ export class FacilityScene3D {
         : 0.25;
     }
 
-    // 5. Fog-of-War lighting & per-room glow dim dramatically during SENSOR_BLACKOUT
-    this.fog.density = blackoutActive ? 0.072 : 0.024;
-    this.ambientLight.intensity = blackoutActive ? 0.2 : 0.72;
+    // 5. Fog-of-War lighting + directional visor flashlight cone during SENSOR_BLACKOUT
+    this.fog.density = blackoutActive ? 0.068 : 0.022;
+    this.ambientLight.intensity = blackoutActive ? 0.2 : 0.78;
     for (const rl of this.roomLights) {
       rl.light.intensity = blackoutActive ? rl.baseIntensity * 0.25 : rl.baseIntensity;
     }
     this.followLight.color.set(blackoutActive ? '#F43F5E' : '#22D3EE');
     this.followLight.distance = blackoutActive ? 10.5 : 21;
-    this.followLight.position.set(this.localX, 4.5, this.localZ);
+    this.followLight.position.set(this.localX, 4.2, this.localZ);
 
-    // 6. Smooth angled isometric follow camera
+    // Visor flashlight cone follows local player's facing yaw
+    this.visorCone.position.set(this.localX, 1.05, this.localZ);
+    this.visorCone.rotation.y = this.localYaw;
+    (this.visorCone.material as THREE.MeshBasicMaterial).opacity = blackoutActive ? 0.2 : 0.06;
+    this.flashlightTargetLight.intensity = blackoutActive ? 22 : 4;
+    this.flashlightTargetLight.position.set(
+      this.localX + Math.sin(this.localYaw) * 3.6,
+      1.6,
+      this.localZ + Math.cos(this.localYaw) * 3.6
+    );
+
+    // 6. Dual Smooth Camera Modes: CLOSE (~38° pitch inside rooms) & OVERHEAD (tactical)
+    const isClose = this.cameraMode === 'CLOSE';
+    const camHeight = isClose ? (blackoutActive ? 6.8 : 7.6) : 14.8;
+    const camBack = isClose ? 9.1 : 11.4;
     const desiredCamX = this.localX;
-    const desiredCamZ = this.localZ + 11.2;
-    this.camera.position.x += (desiredCamX - this.camera.position.x) * Math.min(1, dt * 6);
-    this.camera.position.z += (desiredCamZ - this.camera.position.z) * Math.min(1, dt * 6);
-    this.camera.position.y = blackoutActive ? 11.5 : 13.5;
-    this.camera.lookAt(this.localX, 0.7, this.localZ - 0.3);
+    const desiredCamZ = this.localZ + camBack;
+    const damping = Math.min(1, dt * 6.5);
+    this.camera.position.x += (desiredCamX - this.camera.position.x) * damping;
+    this.camera.position.z += (desiredCamZ - this.camera.position.z) * damping;
+    this.camera.position.y += (camHeight - this.camera.position.y) * damping;
+    this.camera.lookAt(this.localX, isClose ? 0.9 : 0.5, this.localZ - 0.35);
 
     // 7. Nearest assigned Mission Terminal compass vector
     let nextTask: NextTaskIndicator | null = null;

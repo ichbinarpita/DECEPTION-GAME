@@ -6,6 +6,7 @@ import {
   type BotDifficulty,
   type ChaosPreset,
   type ClueReaction,
+  type RoomVisibility,
 } from '@deception/shared';
 import {
   BOT_CALLSIGNS,
@@ -39,6 +40,11 @@ export interface RoomRecord {
   hostUserId: string;
   preset: ChaosPreset;
   botDifficulty: BotDifficulty;
+  visibility: RoomVisibility;
+  autoFillBots: boolean;
+  targetPlayers: number;
+  matchmakingEndsAtMs: number | null;
+  lastBroadcastCountdownSec: number | null;
   maxPlayers: number;
   status: 'LOBBY' | 'IN_MATCH' | 'ENDED';
   members: Map<string, RoomMember>;
@@ -57,6 +63,10 @@ export interface PublicLobbyState {
   hostUserId: string;
   preset: ChaosPreset;
   botDifficulty: BotDifficulty;
+  visibility: RoomVisibility;
+  autoFillBots: boolean;
+  targetPlayers: number;
+  matchmakingCountdownSec: number | null;
   maxPlayers: number;
   status: 'LOBBY' | 'IN_MATCH' | 'ENDED';
   matchId: string | null;
@@ -93,7 +103,8 @@ export class RoomService {
     private readonly onRoomEvents?: (room: RoomRecord, events: EngineDomainEvent[]) => void,
     private readonly tickIntervalMs = 80,
     private readonly onBotSideChannel?: (room: RoomRecord) => BotSideChannel,
-    private readonly onPositionsBroadcast?: (room: RoomRecord) => void
+    private readonly onPositionsBroadcast?: (room: RoomRecord) => void,
+    private readonly onLobbyBroadcast?: (room: RoomRecord) => void
   ) {}
 
   private generateRoomCode(): string {
@@ -113,6 +124,31 @@ export class RoomService {
     this.tickTimer = setInterval(() => {
       const now = Date.now();
       for (const room of this.roomsByCode.values()) {
+        // Drive Quick-Play / Public Lobby 20s matchmaking countdown + auto-bot backfill
+        if (room.status === 'LOBBY' && room.matchmakingEndsAtMs !== null) {
+          const secLeft = Math.max(0, Math.ceil((room.matchmakingEndsAtMs - now) / 1000));
+          if (secLeft !== room.lastBroadcastCountdownSec) {
+            room.lastBroadcastCountdownSec = secLeft;
+            this.onLobbyBroadcast?.(room);
+          }
+          if (now >= room.matchmakingEndsAtMs) {
+            room.matchmakingEndsAtMs = null;
+            room.lastBroadcastCountdownSec = null;
+            const humanCount = room.memberOrder.filter((uid) => !room.members.get(uid)?.isBot).length;
+            if (humanCount > 0 && room.autoFillBots) {
+              this.fillBotsTo(room.roomCode, room.hostUserId, room.targetPlayers);
+              void this.startMatch(room.roomCode, room.hostUserId, {
+                requireAllReady: false,
+              }).catch(() => {});
+            } else if (room.memberOrder.length >= 4) {
+              void this.startMatch(room.roomCode, room.hostUserId, {
+                requireAllReady: false,
+              }).catch(() => {});
+            }
+          }
+          continue;
+        }
+
         if (!room.engine || room.status !== 'IN_MATCH') continue;
         const events = room.engine.tick(now);
         if (room.matchId && room.engine.getPhase() !== 'ENDED') {
@@ -165,12 +201,20 @@ export class RoomService {
   }
 
   public toPublicLobby(room: RoomRecord): PublicLobbyState {
+    const countdownSec =
+      room.status === 'LOBBY' && room.matchmakingEndsAtMs !== null
+        ? Math.max(0, Math.ceil((room.matchmakingEndsAtMs - Date.now()) / 1000))
+        : null;
     return {
       roomId: room.roomId,
       roomCode: room.roomCode,
       hostUserId: room.hostUserId,
       preset: room.preset,
       botDifficulty: room.botDifficulty,
+      visibility: room.visibility,
+      autoFillBots: room.autoFillBots,
+      targetPlayers: room.targetPlayers,
+      matchmakingCountdownSec: countdownSec,
       maxPlayers: room.maxPlayers,
       status: room.status,
       matchId: room.matchId,
@@ -190,6 +234,94 @@ export class RoomService {
     };
   }
 
+  public listPublicRooms(): PublicLobbyState[] {
+    const out: PublicLobbyState[] = [];
+    for (const room of this.roomsByCode.values()) {
+      if (
+        room.visibility === 'PUBLIC' &&
+        room.status === 'LOBBY' &&
+        room.memberOrder.length < room.maxPlayers
+      ) {
+        out.push(this.toPublicLobby(room));
+      }
+    }
+    return out;
+  }
+
+  public setRoomVisibility(
+    roomCode: string,
+    hostUserId: string,
+    visibility: RoomVisibility,
+    autoFillBots?: boolean,
+    targetPlayers?: number
+  ): RoomRecord {
+    const room = this.getRoomByCode(roomCode);
+    if (!room) throw new RoomServiceError('ROOM_NOT_FOUND', 'Room not found', 404);
+    if (room.hostUserId !== hostUserId) {
+      throw new RoomServiceError('FORBIDDEN', 'Only host can change room visibility', 403);
+    }
+    room.visibility = visibility;
+    if (autoFillBots !== undefined) room.autoFillBots = autoFillBots;
+    if (targetPlayers !== undefined) {
+      room.targetPlayers = Math.max(4, Math.min(room.maxPlayers, targetPlayers));
+    }
+    if (visibility === 'PUBLIC' && room.status === 'LOBBY' && room.matchmakingEndsAtMs === null) {
+      room.matchmakingEndsAtMs = Date.now() + 20_000;
+      room.lastBroadcastCountdownSec = 20;
+    } else if (visibility === 'PRIVATE') {
+      room.matchmakingEndsAtMs = null;
+      room.lastBroadcastCountdownSec = null;
+    }
+    return room;
+  }
+
+  public async quickPlayJoinOrCreate(
+    user: { userId: string; displayName: string; avatarId?: AvatarId; avatarColor?: string },
+    options: {
+      targetPlayers: number;
+      botDifficulty: BotDifficulty;
+      autoFillBots: boolean;
+      preset?: ChaosPreset;
+      countdownMs?: number;
+    }
+  ): Promise<{ room: RoomRecord; created: boolean }> {
+    const target = Math.max(4, Math.min(8, options.targetPlayers));
+    const countdownMs = options.countdownMs ?? 20_000;
+
+    // Look for an open PUBLIC lobby matching targetPlayers with space
+    for (const candidate of this.roomsByCode.values()) {
+      if (
+        candidate.visibility === 'PUBLIC' &&
+        candidate.status === 'LOBBY' &&
+        candidate.targetPlayers === target &&
+        candidate.memberOrder.length < target
+      ) {
+        this.joinRoom(candidate.roomCode, user);
+        const member = candidate.members.get(user.userId);
+        if (member) member.isReady = true;
+        if (candidate.matchmakingEndsAtMs === null) {
+          candidate.matchmakingEndsAtMs = Date.now() + countdownMs;
+          candidate.lastBroadcastCountdownSec = Math.ceil(countdownMs / 1000);
+        }
+        return { room: candidate, created: false };
+      }
+    }
+
+    // Otherwise create a new PUBLIC lobby and start the 20s matchmaking countdown
+    const room = await this.createRoom(
+      user,
+      options.preset ?? 'STANDARD',
+      8,
+      options.botDifficulty
+    );
+    room.visibility = 'PUBLIC';
+    room.autoFillBots = options.autoFillBots;
+    room.targetPlayers = target;
+    room.matchmakingEndsAtMs = Date.now() + countdownMs;
+    room.lastBroadcastCountdownSec = Math.ceil(countdownMs / 1000);
+    return { room, created: true };
+  }
+
   public async createRoom(
     hostUser: { userId: string; displayName: string; avatarId?: AvatarId; avatarColor?: string },
     preset: ChaosPreset = 'STANDARD',
@@ -205,6 +337,11 @@ export class RoomService {
       hostUserId: hostUser.userId,
       preset,
       botDifficulty,
+      visibility: 'PRIVATE',
+      autoFillBots: true,
+      targetPlayers: Math.min(4, clampedMax),
+      matchmakingEndsAtMs: null,
+      lastBroadcastCountdownSec: null,
       maxPlayers: clampedMax,
       status: 'LOBBY',
       members: new Map([
@@ -557,6 +694,8 @@ export class RoomService {
     room.matchId = matchId;
     room.engine = engine;
     room.status = 'IN_MATCH';
+    room.matchmakingEndsAtMs = null;
+    room.lastBroadcastCountdownSec = null;
     room.lastPersistedGtCount = 0;
     room.truthTimelineBroadcasted = false;
     room.readyToVoteIds.clear();

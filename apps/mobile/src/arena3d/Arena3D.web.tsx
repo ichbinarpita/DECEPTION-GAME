@@ -9,6 +9,7 @@ import {
 } from '@deception/shared';
 import {
   FacilityScene3D,
+  type CameraMode3D,
   type NextTaskIndicator,
   type ProjectedNameplate,
 } from './FacilityScene3D';
@@ -21,6 +22,8 @@ export interface Arena3DProps {
   localColor: string;
   initialRoom: RoomId;
   localContained: boolean;
+  cameraMode?: CameraMode3D;
+  fullScreen?: boolean;
   soundMuted?: boolean;
   assignedMissionIds?: string[];
   positions: ArenaPlayerPosition[];
@@ -31,6 +34,7 @@ export interface Arena3DProps {
   onPositionSend: (p: { x: number; z: number; yaw: number; moving: boolean }) => void;
   onNearbyTerminalChange: (terminal: MissionTerminal3D | null) => void;
   onNextTaskChange?: (nextTask: NextTaskIndicator | null) => void;
+  onLocalPositionChange?: (pos: { x: number; z: number }) => void;
 }
 
 /**
@@ -43,6 +47,8 @@ export function Arena3D({
   localColor,
   initialRoom,
   localContained,
+  cameraMode = 'CLOSE',
+  fullScreen = false,
   soundMuted = false,
   assignedMissionIds = [],
   positions,
@@ -53,10 +59,15 @@ export function Arena3D({
   onPositionSend,
   onNearbyTerminalChange,
   onNextTaskChange,
+  onLocalPositionChange,
 }: Arena3DProps) {
   const hostRef = useRef<HTMLElement | null>(null);
   const sceneRef = useRef<FacilityScene3D | null>(null);
   const [nameplates, setNameplates] = useState<ProjectedNameplate[]>([]);
+
+  useEffect(() => {
+    sceneRef.current?.setCameraMode(cameraMode);
+  }, [cameraMode]);
 
   const latestPropsRef = useRef({
     moveVector,
@@ -69,6 +80,7 @@ export function Arena3D({
     onPositionSend,
     onNearbyTerminalChange,
     onNextTaskChange,
+    onLocalPositionChange,
   });
   latestPropsRef.current = {
     moveVector,
@@ -81,6 +93,7 @@ export function Arena3D({
     onPositionSend,
     onNearbyTerminalChange,
     onNextTaskChange,
+    onLocalPositionChange,
   };
 
   useEffect(() => {
@@ -95,7 +108,7 @@ export function Arena3D({
     canvas.style.width = '100%';
     canvas.style.height = '100%';
     canvas.style.display = 'block';
-    canvas.style.borderRadius = '14px';
+    canvas.style.borderRadius = fullScreen ? '0px' : '14px';
     container.appendChild(canvas);
 
     const width = container.clientWidth || 380;
@@ -177,6 +190,7 @@ export function Arena3D({
         lastUiMs = now;
         setNameplates(controller.getProjectedNameplates(w, h));
         props.onNextTaskChange?.(result.nextTask);
+        props.onLocalPositionChange?.({ x: result.x, z: result.z });
       }
 
       if (now - lastSendMs >= ARENA_PHYSICS.sendIntervalMs) {
@@ -205,7 +219,7 @@ export function Arena3D({
   }, [localPlayerId, localDisplayName, localColor, initialRoom]);
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, fullScreen && styles.fullScreen]}>
       <View ref={hostRef as never} style={styles.canvasHost} />
       <NameplateOverlay nameplates={nameplates} />
     </View>
@@ -219,6 +233,10 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     overflow: 'hidden',
     backgroundColor: '#060A13',
+  },
+  fullScreen: {
+    minHeight: 0,
+    borderRadius: 0,
   },
   canvasHost: { flex: 1 },
 });

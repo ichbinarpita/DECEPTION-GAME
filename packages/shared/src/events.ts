@@ -13,6 +13,7 @@ import type {
 import type { ArenaPlayerPosition } from './facilityLayout3D.js';
 
 export type BotDifficulty = 'CASUAL' | 'SHARP';
+export type RoomVisibility = 'PRIVATE' | 'PUBLIC';
 
 export interface PublicLobbySnapshot {
   roomId: string;
@@ -20,6 +21,10 @@ export interface PublicLobbySnapshot {
   hostUserId: string;
   preset: ChaosPreset;
   botDifficulty: BotDifficulty;
+  visibility: RoomVisibility;
+  autoFillBots: boolean;
+  targetPlayers: number;
+  matchmakingCountdownSec: number | null;
   maxPlayers: number;
   status: 'LOBBY' | 'IN_MATCH' | 'ENDED';
   matchId: string | null;

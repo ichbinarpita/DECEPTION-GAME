@@ -133,6 +133,7 @@ export const DiscussionReadyToVoteSchema = z.object({
 });
 
 export const BotDifficultySchema = z.enum(['CASUAL', 'SHARP']);
+export const RoomVisibilitySchema = z.enum(['PRIVATE', 'PUBLIC']);
 export const AvatarIdSchema = z.enum(AVATAR_IDS);
 export const AvatarColorSchema = z.string().regex(/^#[0-9A-Fa-f]{6}$/);
 export const EmoteKindSchema = z.enum(EMOTE_KINDS);

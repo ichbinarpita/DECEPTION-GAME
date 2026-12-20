@@ -22,6 +22,7 @@ export default function LobbyScreen() {
     clearError,
     toggleReady,
     updatePreset,
+    updateRoomVisibility,
     manageBots,
     startMatch,
     leaveToHome,
@@ -82,12 +83,25 @@ export default function LobbyScreen() {
         </View>
 
         <View style={styles.codeCard}>
-          <Text style={styles.codeLabel}>PRIVATE ROOM CODE</Text>
+          <Text style={styles.codeLabel}>
+            {lobby.visibility === 'PUBLIC' ? 'PUBLIC LOBBY CODE' : 'PRIVATE ROOM CODE'}
+          </Text>
           <Text style={styles.codeValue}>{lobby.roomCode}</Text>
           <Text style={styles.codeSub}>
             Share this 6-character code with 4–8 players
           </Text>
         </View>
+
+        {lobby.matchmakingCountdownSec !== null && (
+          <View style={styles.countdownBanner}>
+            <Text style={styles.countdownText}>
+              ⏱ Match starts in {lobby.matchmakingCountdownSec}s
+              {lobby.autoFillBots
+                ? ` — auto-filling AI bots to ${lobby.targetPlayers}`
+                : ''}
+            </Text>
+          </View>
+        )}
 
         {errorBanner && (
           <Pressable style={styles.errorBox} onPress={clearError}>
@@ -191,6 +205,93 @@ export default function LobbyScreen() {
             ))}
           </View>
         </View>
+
+        {isHost && (
+          <View style={styles.card}>
+            <Text style={styles.sectionTitle}>
+              Matchmaking Visibility & Auto-Fill
+            </Text>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <Pressable
+                style={[
+                  styles.presetBtn,
+                  lobby.visibility === 'PRIVATE' && styles.presetBtnActive,
+                ]}
+                onPress={() =>
+                  void updateRoomVisibility('PRIVATE', lobby.autoFillBots, lobby.targetPlayers)
+                }
+              >
+                <Text
+                  style={[
+                    styles.presetLabel,
+                    { textAlign: 'center' },
+                    lobby.visibility === 'PRIVATE' && { color: COLORS.cyan },
+                  ]}
+                >
+                  🔒 PRIVATE
+                </Text>
+              </Pressable>
+              <Pressable
+                style={[
+                  styles.presetBtn,
+                  lobby.visibility === 'PUBLIC' && styles.presetBtnActive,
+                ]}
+                onPress={() =>
+                  void updateRoomVisibility('PUBLIC', lobby.autoFillBots, lobby.targetPlayers)
+                }
+              >
+                <Text
+                  style={[
+                    styles.presetLabel,
+                    { textAlign: 'center' },
+                    lobby.visibility === 'PUBLIC' && { color: COLORS.emerald },
+                  ]}
+                >
+                  🌐 PUBLIC
+                </Text>
+              </Pressable>
+            </View>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <Pressable
+                style={[
+                  styles.presetBtn,
+                  lobby.autoFillBots && styles.presetBtnActive,
+                ]}
+                onPress={() =>
+                  void updateRoomVisibility(
+                    lobby.visibility,
+                    !lobby.autoFillBots,
+                    lobby.targetPlayers
+                  )
+                }
+              >
+                <Text
+                  style={[
+                    styles.presetLabel,
+                    { textAlign: 'center' },
+                    lobby.autoFillBots && { color: COLORS.amber },
+                  ]}
+                >
+                  Auto-Fill AI Bots: {lobby.autoFillBots ? 'ON' : 'OFF'}
+                </Text>
+              </Pressable>
+              <Pressable
+                style={styles.presetBtn}
+                onPress={() =>
+                  void updateRoomVisibility(
+                    lobby.visibility,
+                    lobby.autoFillBots,
+                    lobby.targetPlayers === 4 ? 6 : 4
+                  )
+                }
+              >
+                <Text style={[styles.presetLabel, { color: COLORS.cyan, textAlign: 'center' }]}>
+                  Target Size: {lobby.targetPlayers}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        )}
 
         {isHost && (
           <View style={styles.card}>
@@ -356,6 +457,16 @@ const styles = StyleSheet.create({
   codeLabel: { color: COLORS.cyan, fontSize: 10, fontWeight: '800', letterSpacing: 1.5 },
   codeValue: { color: COLORS.text, fontSize: 38, fontWeight: '900', letterSpacing: 8 },
   codeSub: { color: COLORS.textMuted, fontSize: 12 },
+  countdownBanner: {
+    backgroundColor: COLORS.emeraldBg,
+    borderWidth: 1,
+    borderColor: COLORS.emerald,
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    alignItems: 'center',
+  },
+  countdownText: { color: COLORS.emerald, fontSize: 12.5, fontWeight: '900' },
   errorBox: {
     backgroundColor: COLORS.crimsonBg,
     borderWidth: 1,

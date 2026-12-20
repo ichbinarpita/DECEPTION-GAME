@@ -15,6 +15,7 @@ import type {
   PublicLobbySnapshot,
   RoleId,
   RoomId,
+  RoomVisibility,
   SabotageKind,
   ServerToClientEvents,
   Team,
@@ -144,8 +145,11 @@ interface MatchStoreState {
   floatingEmotes: FloatingEmoteItem[];
   typingPlayers: TypingItem[];
   arenaPositions: ArenaPlayerPosition[];
+  publicRooms: PublicLobbySnapshot[];
+  cameraMode: 'CLOSE' | 'OVERHEAD';
 
   setServerUrl: (url: string) => void;
+  setCameraMode: (mode: 'CLOSE' | 'OVERHEAD') => void;
   clearError: () => void;
   clearAlert: () => void;
   toggleColorblindMode: () => void;
@@ -169,6 +173,17 @@ interface MatchStoreState {
     difficulty?: BotDifficulty;
   }) => Promise<void>;
   joinRoom: (roomCode: string) => Promise<boolean>;
+  fetchPublicRooms: () => Promise<PublicLobbySnapshot[]>;
+  quickPlay: (
+    targetPlayers: 4 | 6,
+    botDifficulty: BotDifficulty,
+    autoFillBots?: boolean
+  ) => Promise<boolean>;
+  updateRoomVisibility: (
+    visibility: RoomVisibility,
+    autoFillBots?: boolean,
+    targetPlayers?: number
+  ) => Promise<void>;
   toggleReady: (isReady: boolean) => Promise<void>;
   updatePreset: (preset: ChaosPreset) => Promise<void>;
   startMatch: () => Promise<boolean>;
@@ -280,8 +295,11 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
     floatingEmotes: [],
     typingPlayers: [],
     arenaPositions: [],
+    publicRooms: [],
+    cameraMode: 'CLOSE',
 
     setServerUrl: (url) => set({ serverUrl: url }),
+    setCameraMode: (mode) => set({ cameraMode: mode }),
     clearError: () => set({ errorBanner: null }),
     clearAlert: () => set({ alertBanner: null }),
     toggleColorblindMode: () =>
@@ -483,6 +501,84 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
         showError(err instanceof Error ? err.message : 'Could not join room');
         set({ loading: false });
         return false;
+      }
+    },
+
+    fetchPublicRooms: async () => {
+      const base = normalizeServerUrl(get().serverUrl);
+      try {
+        const res = await apiJson<{ rooms: PublicLobbySnapshot[] }>(
+          `${base}/api/rooms/public`,
+          'GET'
+        );
+        set({ publicRooms: res.rooms });
+        return res.rooms;
+      } catch (err) {
+        showError(err instanceof Error ? err.message : 'Could not fetch public lobbies');
+        return [];
+      }
+    },
+
+    quickPlay: async (targetPlayers, botDifficulty, autoFillBots = true) => {
+      const { token, serverUrl } = get();
+      if (!token) {
+        showError('Sign in first.');
+        return false;
+      }
+      set({ loading: true, errorBanner: null });
+      try {
+        const res = await apiJson<{
+          room: PublicLobbySnapshot;
+          created: boolean;
+          reconnectToken: string;
+        }>(
+          `${normalizeServerUrl(serverUrl)}/api/matchmaking/quick-play`,
+          'POST',
+          {
+            targetPlayers,
+            botDifficulty,
+            autoFillBots,
+            preset: 'STANDARD',
+            avatarId: get().selectedAvatarId,
+            avatarColor: get().selectedAvatarColor,
+          },
+          token
+        );
+        set({
+          lobby: res.room,
+          reconnectToken: res.reconnectToken,
+          snapshot: null,
+          truthTimeline: null,
+          chatMessages: [],
+          whisperMessages: [],
+          myVoteTarget: null,
+          medicShieldTarget: null,
+          analystAudited: false,
+          readyToVoteSent: false,
+          loading: false,
+        });
+        get().connectSocket();
+        return true;
+      } catch (err) {
+        showError(err instanceof Error ? err.message : 'Quick Play matchmaking failed');
+        set({ loading: false });
+        return false;
+      }
+    },
+
+    updateRoomVisibility: async (visibility, autoFillBots, targetPlayers) => {
+      const { token, serverUrl, lobby } = get();
+      if (!token || !lobby) return;
+      try {
+        const res = await apiJson<{ room: PublicLobbySnapshot }>(
+          `${normalizeServerUrl(serverUrl)}/rooms/${lobby.roomCode}/visibility`,
+          'POST',
+          { visibility, autoFillBots, targetPlayers },
+          token
+        );
+        set({ lobby: res.room });
+      } catch (err) {
+        showError(err instanceof Error ? err.message : 'Failed to update room visibility');
       }
     },
 

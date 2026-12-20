@@ -32,6 +32,9 @@ export default function HomeScreen() {
     selectedAvatarColor,
     setAvatarSelection,
     clearError,
+    publicRooms,
+    fetchPublicRooms,
+    quickPlay,
     loginGuest,
     createRoom,
     startSoloMatch,
@@ -47,10 +50,30 @@ export default function HomeScreen() {
   const [showServerConfig, setShowServerConfig] = useState(false);
   const [showDailyCase, setShowDailyCase] = useState(false);
   const [showHowToPlay, setShowHowToPlay] = useState(false);
+  const [showPublicLobbies, setShowPublicLobbies] = useState(false);
 
   const ensureSignedIn = async (): Promise<boolean> => {
     if (user) return true;
     return loginGuest(displayName);
+  };
+
+  const handleQuickPlay = async () => {
+    const authed = await ensureSignedIn();
+    if (!authed) return;
+    const ok = await quickPlay(soloSize, soloDifficulty, true);
+    if (ok) router.push('/lobby');
+  };
+
+  const handleOpenPublicLobbies = async () => {
+    setShowPublicLobbies((v) => !v);
+    await fetchPublicRooms();
+  };
+
+  const handleJoinPublic = async (code: string) => {
+    const authed = await ensureSignedIn();
+    if (!authed) return;
+    const ok = await joinRoom(code);
+    if (ok) router.push('/lobby');
   };
 
   const handlePlaySolo = async () => {
@@ -251,7 +274,78 @@ export default function HomeScreen() {
 
           <View style={styles.orRow}>
             <View style={styles.orLine} />
-            <Text style={styles.orText}>MULTIPLAYER (2P / 3P / 4P+)</Text>
+            <Text style={styles.orText}>ONLINE MATCHMAKING</Text>
+            <View style={styles.orLine} />
+          </View>
+
+          <Pressable
+            disabled={loading}
+            style={[styles.quickPlayBtn, loading && styles.disabled]}
+            onPress={handleQuickPlay}
+          >
+            {loading ? (
+              <ActivityIndicator color="#060A13" />
+            ) : (
+              <Text style={styles.quickPlayBtnText}>
+                ⚡ Quick Play Public ({soloSize}-Agent · Auto-Fill AI)
+              </Text>
+            )}
+          </Pressable>
+
+          <Pressable
+            disabled={loading}
+            style={styles.browseBtn}
+            onPress={handleOpenPublicLobbies}
+          >
+            <Text style={styles.browseBtnText}>
+              {showPublicLobbies ? '▾ Hide Public Lobbies' : '🌐 Browse Public Lobbies'}
+            </Text>
+          </Pressable>
+
+          {showPublicLobbies && (
+            <View style={styles.publicList}>
+              <View style={styles.publicListHeader}>
+                <Text style={styles.publicListTitle}>
+                  Open Rooms ({publicRooms.length})
+                </Text>
+                <Pressable onPress={() => void fetchPublicRooms()}>
+                  <Text style={styles.refreshText}>↻ Refresh</Text>
+                </Pressable>
+              </View>
+              {publicRooms.length === 0 ? (
+                <Text style={styles.hint}>
+                  No open public lobbies yet. Tap Quick Play to start one!
+                </Text>
+              ) : (
+                publicRooms.map((r) => (
+                  <View key={r.roomCode} style={styles.publicRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.publicCode}>
+                        {r.roomCode} · {r.players.length}/{r.targetPlayers}
+                      </Text>
+                      <Text style={styles.publicMeta}>
+                        {r.botDifficulty}
+                        {r.autoFillBots ? ' · Auto-Fill AI' : ''}
+                        {r.matchmakingCountdownSec !== null
+                          ? ` · Starts in ${r.matchmakingCountdownSec}s`
+                          : ''}
+                      </Text>
+                    </View>
+                    <Pressable
+                      style={styles.joinPillBtn}
+                      onPress={() => void handleJoinPublic(r.roomCode)}
+                    >
+                      <Text style={styles.joinPillText}>JOIN</Text>
+                    </Pressable>
+                  </View>
+                ))
+              )}
+            </View>
+          )}
+
+          <View style={styles.orRow}>
+            <View style={styles.orLine} />
+            <Text style={styles.orText}>PRIVATE ROOM (2P / 3P / 4P+)</Text>
             <View style={styles.orLine} />
           </View>
 
@@ -414,6 +508,55 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   soloBtnText: { color: '#060A13', fontWeight: '900', fontSize: 14 },
+  quickPlayBtn: {
+    backgroundColor: COLORS.emerald,
+    borderRadius: 12,
+    paddingVertical: 13,
+    alignItems: 'center',
+  },
+  quickPlayBtnText: { color: '#060A13', fontWeight: '900', fontSize: 14 },
+  browseBtn: {
+    backgroundColor: COLORS.cyanBg,
+    borderWidth: 1,
+    borderColor: COLORS.cyan,
+    borderRadius: 10,
+    paddingVertical: 9,
+    alignItems: 'center',
+  },
+  browseBtnText: { color: COLORS.cyan, fontWeight: '800', fontSize: 12.5 },
+  publicList: {
+    backgroundColor: 'rgba(6,10,19,0.75)',
+    borderWidth: 1,
+    borderColor: COLORS.glassBorder,
+    borderRadius: 12,
+    padding: 10,
+    gap: 8,
+  },
+  publicListHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  publicListTitle: { color: COLORS.text, fontSize: 11.5, fontWeight: '800' },
+  refreshText: { color: COLORS.cyan, fontSize: 11, fontWeight: '800' },
+  publicRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(148,163,184,0.12)',
+    paddingTop: 7,
+    gap: 8,
+  },
+  publicCode: { color: COLORS.text, fontSize: 12.5, fontWeight: '900' },
+  publicMeta: { color: COLORS.textMuted, fontSize: 10.5 },
+  joinPillBtn: {
+    backgroundColor: COLORS.emerald,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  joinPillText: { color: '#060A13', fontSize: 11, fontWeight: '900' },
   secondaryBtn: {
     backgroundColor: COLORS.emeraldBg,
     borderWidth: 1,

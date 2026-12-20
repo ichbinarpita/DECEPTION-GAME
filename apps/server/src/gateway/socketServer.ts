@@ -9,6 +9,7 @@ import {
   BotDifficultySchema,
   ChaosPresetSchema,
   ClientEventSchemas,
+  RoomVisibilitySchema,
   type ClientToServerEvents,
   type ServerToClientEvents,
 } from '@deception/shared';
@@ -76,6 +77,21 @@ const SoloRoomSchema = z.object({
   botDifficulty: BotDifficultySchema.optional().default('CASUAL'),
   avatarId: AvatarIdSchema.optional(),
   avatarColor: AvatarColorSchema.optional(),
+});
+
+const QuickPlaySchema = z.object({
+  targetPlayers: z.union([z.literal(4), z.literal(6)]).optional().default(4),
+  botDifficulty: BotDifficultySchema.optional().default('CASUAL'),
+  autoFillBots: z.boolean().optional().default(true),
+  preset: ChaosPresetSchema.optional().default('STANDARD'),
+  avatarId: AvatarIdSchema.optional(),
+  avatarColor: AvatarColorSchema.optional(),
+});
+
+const VisibilityUpdateSchema = z.object({
+  visibility: RoomVisibilitySchema,
+  autoFillBots: z.boolean().optional(),
+  targetPlayers: z.number().int().min(4).max(8).optional(),
 });
 
 const ModerationReportSchema = z.object({
@@ -291,7 +307,8 @@ export async function createDeceptionServer(
     handleRoomEvents,
     options.tickIntervalMs ?? 80,
     makeBotSideChannel,
-    emitPositionsToRoom
+    emitPositionsToRoom,
+    emitLobbyUpdate
   );
   roomService.startTicker();
 
@@ -379,6 +396,73 @@ export async function createDeceptionServer(
         room: roomService.toPublicLobby(room),
         reconnectToken,
       });
+    } catch (err) {
+      sendRoomError(res, err);
+    }
+  });
+
+  // --- Online Quick-Play Matchmaking & Public Lobbies ---
+  app.get('/api/rooms/public', (_req, res) => {
+    res.json({ rooms: roomService.listPublicRooms() });
+  });
+
+  app.post('/api/matchmaking/quick-play', async (req, res) => {
+    const auth = requireGuestAuth(req, res);
+    if (!auth) return;
+    const parsed = QuickPlaySchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
+      return;
+    }
+    try {
+      const { room, created } = await roomService.quickPlayJoinOrCreate(
+        {
+          ...auth,
+          avatarId: parsed.data.avatarId,
+          avatarColor: parsed.data.avatarColor,
+        },
+        {
+          targetPlayers: parsed.data.targetPlayers,
+          botDifficulty: parsed.data.botDifficulty,
+          autoFillBots: parsed.data.autoFillBots,
+          preset: parsed.data.preset,
+        }
+      );
+      const reconnectToken = signReconnectToken(
+        auth.userId,
+        room.roomCode,
+        auth.displayName,
+        jwtSecret
+      );
+      emitLobbyUpdate(room);
+      res.status(created ? 201 : 200).json({
+        room: roomService.toPublicLobby(room),
+        created,
+        reconnectToken,
+      });
+    } catch (err) {
+      sendRoomError(res, err);
+    }
+  });
+
+  app.post('/rooms/:code/visibility', (req, res) => {
+    const auth = requireGuestAuth(req, res);
+    if (!auth) return;
+    const parsed = VisibilityUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
+      return;
+    }
+    try {
+      const room = roomService.setRoomVisibility(
+        String(req.params.code),
+        auth.userId,
+        parsed.data.visibility,
+        parsed.data.autoFillBots,
+        parsed.data.targetPlayers
+      );
+      emitLobbyUpdate(room);
+      res.json({ room: roomService.toPublicLobby(room) });
     } catch (err) {
       sendRoomError(res, err);
     }
