@@ -1,3 +1,18 @@
-# @deception/mobile (Sprint 1 Placeholder)
+# @deception/mobile (Sprint 3 — Playable Expo Client)
 
-Per the Sprint 1 execution plan in `DECEPTION_Advanced_Antigravity_Blueprint_v2.docx`, mobile UI screens are intentionally deferred until Sprints 5–7 (after the shared contracts, pure server engine, zero-leak Vitest suite, and 1,000-match sim-bot KPI gates pass).
+React Native + Expo SDK 58 + Expo Router + Zustand + `react-native-svg` + `socket.io-client` client for **DECEPTION: The Last Facility**.
+
+## Run Locally (4 Browser Tabs or Android Expo Go)
+
+1. Start the authoritative server (binds `0.0.0.0:3001` for both Web and LAN Wi-Fi):
+   ```powershell
+   pnpm.cmd --filter @deception/server start
+   ```
+2. Start Expo Web or Expo Go:
+   ```powershell
+   # Browser (open 4 tabs to test a full match)
+   pnpm.cmd --filter @deception/mobile web
+
+   # Android Expo Go on same Wi-Fi (enter PC LAN IP under "Server URL" on Home screen)
+   pnpm.cmd --filter @deception/mobile start
+   ```

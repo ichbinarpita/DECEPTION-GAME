@@ -1,0 +1,547 @@
+import { create } from 'zustand';
+import { io, type Socket } from 'socket.io-client';
+import type {
+  ChaosPreset,
+  ClientMatchSnapshot,
+  ClientToServerEvents,
+  ClueReaction,
+  PublicLobbySnapshot,
+  RoomId,
+  SabotageKind,
+  ServerToClientEvents,
+  TruthTimelinePayload,
+} from '@deception/shared';
+import { generateActionId } from '../utils/id';
+
+type TypedSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
+
+export interface ChatItem {
+  id: string;
+  senderId: string;
+  text: string;
+  sentAtMs: number;
+  isWhisper?: boolean;
+}
+
+interface AuthUser {
+  id: string;
+  displayName: string;
+  isGuest: boolean;
+}
+
+interface MatchStoreState {
+  serverUrl: string;
+  user: AuthUser | null;
+  token: string | null;
+  reconnectToken: string | null;
+  lobby: PublicLobbySnapshot | null;
+  snapshot: ClientMatchSnapshot | null;
+  truthTimeline: TruthTimelinePayload | null;
+  chatMessages: ChatItem[];
+  whisperMessages: ChatItem[];
+  connected: boolean;
+  loading: boolean;
+  errorBanner: string | null;
+  alertBanner: string | null;
+  myVoteTarget: string | 'SKIP' | null;
+  medicShieldTarget: string | null;
+  analystAudited: boolean;
+
+  setServerUrl: (url: string) => void;
+  clearError: () => void;
+  clearAlert: () => void;
+
+  loginGuest: (displayName: string) => Promise<boolean>;
+  createRoom: (preset?: ChaosPreset) => Promise<boolean>;
+  joinRoom: (roomCode: string) => Promise<boolean>;
+  toggleReady: (isReady: boolean) => Promise<void>;
+  updatePreset: (preset: ChaosPreset) => Promise<void>;
+  startMatch: () => Promise<boolean>;
+
+  connectSocket: () => void;
+  disconnectSocket: () => void;
+  leaveToHome: () => void;
+
+  // Game actions (every mutating packet sends UUID clientActionId)
+  moveToRoom: (targetRoom: RoomId) => void;
+  submitTask: (missionId: string, solutionHash: string, elapsedMs: number) => void;
+  triggerSabotage: (kind: SabotageKind, targetRoom?: RoomId) => void;
+  triggerDiagnosticPing: (targetRoom: RoomId) => void;
+  medicShield: (targetPlayerId: string) => void;
+  analystAudit: (clueId: string) => void;
+  shareClue: (clueId: string, redactField?: 'actor' | 'room' | 'timeWindow') => void;
+  forgeClue: (clueId: string, field: 'actor' | 'room', fakeValue: string) => void;
+  reactToClue: (clueId: string, reaction: ClueReaction) => void;
+  sendChat: (text: string) => void;
+  sendWhisper: (targetPlayerId: string, text: string) => void;
+  castVote: (targetPlayerId: string | 'SKIP') => void;
+}
+
+let activeSocket: TypedSocket | null = null;
+let alertTimer: ReturnType<typeof setTimeout> | null = null;
+let errorTimer: ReturnType<typeof setTimeout> | null = null;
+
+function normalizeServerUrl(raw: string): string {
+  return raw.trim().replace(/\/+$/, '');
+}
+
+async function apiJson<T>(
+  url: string,
+  method: 'GET' | 'POST',
+  body?: unknown,
+  token?: string | null
+): Promise<T> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(url, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const data = (await res.json().catch(() => ({}))) as T & {
+    error?: string;
+    message?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.message ?? data.error ?? `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+export const useMatchStore = create<MatchStoreState>((set, get) => {
+  const showError = (message: string) => {
+    set({ errorBanner: message });
+    if (errorTimer) clearTimeout(errorTimer);
+    errorTimer = setTimeout(() => set({ errorBanner: null }), 4500);
+  };
+
+  const showAlert = (message: string) => {
+    set({ alertBanner: message });
+    if (alertTimer) clearTimeout(alertTimer);
+    alertTimer = setTimeout(() => set({ alertBanner: null }), 4500);
+  };
+
+  return {
+    serverUrl: 'http://localhost:3001',
+    user: null,
+    token: null,
+    reconnectToken: null,
+    lobby: null,
+    snapshot: null,
+    truthTimeline: null,
+    chatMessages: [],
+    whisperMessages: [],
+    connected: false,
+    loading: false,
+    errorBanner: null,
+    alertBanner: null,
+    myVoteTarget: null,
+    medicShieldTarget: null,
+    analystAudited: false,
+
+    setServerUrl: (url) => set({ serverUrl: url }),
+    clearError: () => set({ errorBanner: null }),
+    clearAlert: () => set({ alertBanner: null }),
+
+    loginGuest: async (displayName) => {
+      const cleaned = displayName.trim();
+      if (cleaned.length < 2) {
+        showError('Enter a name (at least 2 characters).');
+        return false;
+      }
+      const base = normalizeServerUrl(get().serverUrl);
+      set({ loading: true, errorBanner: null });
+      try {
+        const res = await apiJson<{ user: AuthUser; token: string }>(
+          `${base}/auth/guest`,
+          'POST',
+          { displayName: cleaned }
+        );
+        set({ user: res.user, token: res.token, loading: false });
+        return true;
+      } catch (err) {
+        showError(err instanceof Error ? err.message : 'Unable to reach server');
+        set({ loading: false });
+        return false;
+      }
+    },
+
+    createRoom: async (preset = 'STANDARD') => {
+      const { token, serverUrl } = get();
+      if (!token) {
+        showError('Sign in first.');
+        return false;
+      }
+      set({ loading: true, errorBanner: null });
+      try {
+        const res = await apiJson<{
+          room: PublicLobbySnapshot;
+          reconnectToken: string;
+        }>(
+          `${normalizeServerUrl(serverUrl)}/rooms`,
+          'POST',
+          { preset },
+          token
+        );
+        set({
+          lobby: res.room,
+          reconnectToken: res.reconnectToken,
+          snapshot: null,
+          truthTimeline: null,
+          chatMessages: [],
+          whisperMessages: [],
+          myVoteTarget: null,
+          medicShieldTarget: null,
+          analystAudited: false,
+          loading: false,
+        });
+        get().connectSocket();
+        return true;
+      } catch (err) {
+        showError(err instanceof Error ? err.message : 'Could not create room');
+        set({ loading: false });
+        return false;
+      }
+    },
+
+    joinRoom: async (roomCode) => {
+      const { token, serverUrl } = get();
+      if (!token) {
+        showError('Sign in first.');
+        return false;
+      }
+      const code = roomCode.trim().toUpperCase();
+      if (code.length !== 6) {
+        showError('Room code must be 6 characters.');
+        return false;
+      }
+      set({ loading: true, errorBanner: null });
+      try {
+        const res = await apiJson<{
+          room: PublicLobbySnapshot;
+          reconnectToken: string;
+        }>(
+          `${normalizeServerUrl(serverUrl)}/rooms/${code}/join`,
+          'POST',
+          {},
+          token
+        );
+        set({
+          lobby: res.room,
+          reconnectToken: res.reconnectToken,
+          snapshot: null,
+          truthTimeline: null,
+          chatMessages: [],
+          whisperMessages: [],
+          myVoteTarget: null,
+          medicShieldTarget: null,
+          analystAudited: false,
+          loading: false,
+        });
+        get().connectSocket();
+        return true;
+      } catch (err) {
+        showError(err instanceof Error ? err.message : 'Could not join room');
+        set({ loading: false });
+        return false;
+      }
+    },
+
+    toggleReady: async (isReady) => {
+      const { token, serverUrl, lobby } = get();
+      if (!token || !lobby) return;
+      try {
+        const res = await apiJson<{ room: PublicLobbySnapshot }>(
+          `${normalizeServerUrl(serverUrl)}/rooms/${lobby.roomCode}/ready`,
+          'POST',
+          { isReady },
+          token
+        );
+        set({ lobby: res.room });
+      } catch (err) {
+        showError(err instanceof Error ? err.message : 'Failed to update ready state');
+      }
+    },
+
+    updatePreset: async (preset) => {
+      const { token, serverUrl, lobby } = get();
+      if (!token || !lobby) return;
+      try {
+        const res = await apiJson<{ room: PublicLobbySnapshot }>(
+          `${normalizeServerUrl(serverUrl)}/rooms/${lobby.roomCode}/preset`,
+          'POST',
+          { preset },
+          token
+        );
+        set({ lobby: res.room });
+      } catch (err) {
+        showError(err instanceof Error ? err.message : 'Failed to update preset');
+      }
+    },
+
+    startMatch: async () => {
+      const { token, serverUrl, lobby } = get();
+      if (!token || !lobby) return false;
+      try {
+        const res = await apiJson<{ room: PublicLobbySnapshot; matchId: string }>(
+          `${normalizeServerUrl(serverUrl)}/rooms/${lobby.roomCode}/start`,
+          'POST',
+          {},
+          token
+        );
+        set({ lobby: res.room });
+        return true;
+      } catch (err) {
+        showError(err instanceof Error ? err.message : 'Cannot start match yet');
+        return false;
+      }
+    },
+
+    connectSocket: () => {
+      const { serverUrl, token, reconnectToken } = get();
+      if (!token && !reconnectToken) return;
+
+      if (activeSocket) {
+        activeSocket.removeAllListeners();
+        activeSocket.disconnect();
+        activeSocket = null;
+      }
+
+      const socket: TypedSocket = io(normalizeServerUrl(serverUrl), {
+        auth: { token, reconnectToken },
+        transports: ['websocket'],
+        reconnection: true,
+        reconnectionAttempts: 10,
+        reconnectionDelay: 1000,
+      });
+
+      activeSocket = socket;
+
+      socket.on('connect', () => {
+        set({ connected: true });
+        const rt = get().reconnectToken;
+        const lastAckSeq = get().snapshot?.seq ?? 0;
+        if (rt) {
+          socket.emit('room:reconnect', { reconnectToken: rt, lastAckSeq });
+        }
+      });
+
+      socket.on('disconnect', () => {
+        set({ connected: false });
+      });
+
+      socket.on('connect_error', (err) => {
+        set({ connected: false });
+        showError(`Socket error: ${err.message}`);
+      });
+
+      socket.on('lobby:updated', (lobby) => {
+        set({ lobby });
+      });
+
+      socket.on('match:snapshot', (snapshot) => {
+        const prev = get().snapshot;
+        // Reset per-round local selection markers when entering a new Voting round
+        const resetVote =
+          prev && (prev.phase !== 'VOTING' && snapshot.phase === 'VOTING')
+            ? { myVoteTarget: null }
+            : {};
+        set({ snapshot, ...resetVote });
+      });
+
+      socket.on('match:phase_change', (payload) => {
+        if (payload.phase === 'VOTING') {
+          set({ myVoteTarget: null });
+          showAlert('Voting phase open — cast your secret vote.');
+        } else if (payload.phase === 'EVIDENCE') {
+          showAlert('Evidence Sync — inspect your pocket Case File.');
+        } else if (payload.phase === 'DISCUSSION') {
+          showAlert('Discussion open — pin clues & cross-reference.');
+        }
+      });
+
+      socket.on('chat:broadcast', (msg) => {
+        set((state) => ({
+          chatMessages: [
+            ...state.chatMessages.slice(-99),
+            {
+              id: `${msg.senderId}_${msg.sentAtMs}_${Math.random().toString(36).slice(2, 6)}`,
+              senderId: msg.senderId,
+              text: msg.text,
+              sentAtMs: msg.sentAtMs,
+            },
+          ],
+        }));
+      });
+
+      socket.on('chat:whisper_received', (msg) => {
+        set((state) => ({
+          whisperMessages: [
+            ...state.whisperMessages.slice(-99),
+            {
+              id: `w_${msg.fromPlayerId}_${msg.sentAtMs}_${Math.random().toString(36).slice(2, 6)}`,
+              senderId: msg.fromPlayerId,
+              text: msg.text,
+              sentAtMs: msg.sentAtMs,
+              isWhisper: true,
+            },
+          ],
+        }));
+        showAlert('New Proximity Whisper received!');
+      });
+
+      socket.on('match:error', (err) => {
+        showError(err.message || err.code);
+      });
+
+      socket.on('match:truth_timeline', (timeline) => {
+        set({ truthTimeline: timeline });
+      });
+    },
+
+    disconnectSocket: () => {
+      if (activeSocket) {
+        activeSocket.removeAllListeners();
+        activeSocket.disconnect();
+        activeSocket = null;
+      }
+      set({ connected: false });
+    },
+
+    leaveToHome: () => {
+      get().disconnectSocket();
+      set({
+        lobby: null,
+        snapshot: null,
+        truthTimeline: null,
+        reconnectToken: null,
+        chatMessages: [],
+        whisperMessages: [],
+        myVoteTarget: null,
+        medicShieldTarget: null,
+        analystAudited: false,
+      });
+    },
+
+    moveToRoom: (targetRoom) => {
+      activeSocket?.emit('action:move', {
+        clientActionId: generateActionId(),
+        targetRoom,
+      });
+    },
+
+    submitTask: (missionId, solutionHash, elapsedMs) => {
+      activeSocket?.emit('action:task_submit', {
+        clientActionId: generateActionId(),
+        missionId,
+        solutionHash,
+        elapsedMs,
+      });
+      showAlert(`Mission submitted: ${missionId.replace(/_/g, ' ')}`);
+    },
+
+    triggerSabotage: (kind, targetRoom) => {
+      activeSocket?.emit('action:sabotage', {
+        clientActionId: generateActionId(),
+        kind,
+        targetRoom,
+      });
+      showAlert(`Sabotage triggered: ${kind.replace(/_/g, ' ')}`);
+    },
+
+    triggerDiagnosticPing: (targetRoom) => {
+      activeSocket?.emit('action:diagnostic_ping', {
+        clientActionId: generateActionId(),
+        targetRoom,
+      });
+      showAlert(`Diagnostic Ping dropped on ${targetRoom}`);
+    },
+
+    medicShield: (targetPlayerId) => {
+      activeSocket?.emit('action:medic_shield', {
+        clientActionId: generateActionId(),
+        targetPlayerId,
+      });
+      set({ medicShieldTarget: targetPlayerId });
+      showAlert('Medic Shield armed.');
+    },
+
+    analystAudit: (clueId) => {
+      activeSocket?.emit('action:analyst_audit', {
+        clientActionId: generateActionId(),
+        clueId,
+      });
+      set({ analystAudited: true });
+      showAlert('Audit requested.');
+    },
+
+    shareClue: (clueId, redactField) => {
+      activeSocket?.emit('clue:share', {
+        clientActionId: generateActionId(),
+        clueId,
+        redactField,
+      });
+      showAlert('Clue pinned to board.');
+    },
+
+    forgeClue: (clueId, field, fakeValue) => {
+      activeSocket?.emit('clue:forge', {
+        clientActionId: generateActionId(),
+        clueId,
+        field,
+        fakeValue,
+      });
+      showAlert('Clue forged silently.');
+    },
+
+    reactToClue: (clueId, reaction) => {
+      activeSocket?.emit('clue:react', {
+        clientActionId: generateActionId(),
+        clueId,
+        reaction,
+      });
+    },
+
+    sendChat: (text) => {
+      const cleaned = text.trim();
+      if (!cleaned) return;
+      activeSocket?.emit('chat:message', {
+        clientActionId: generateActionId(),
+        text: cleaned,
+      });
+    },
+
+    sendWhisper: (targetPlayerId, text) => {
+      const cleaned = text.trim();
+      if (!cleaned) return;
+      activeSocket?.emit('chat:whisper', {
+        clientActionId: generateActionId(),
+        targetPlayerId,
+        text: cleaned,
+      });
+      const me = get().user;
+      if (me) {
+        set((state) => ({
+          whisperMessages: [
+            ...state.whisperMessages.slice(-99),
+            {
+              id: `ws_${Date.now()}`,
+              senderId: me.id,
+              text: `[To partner] ${cleaned}`,
+              sentAtMs: Date.now(),
+              isWhisper: true,
+            },
+          ],
+        }));
+      }
+    },
+
+    castVote: (targetPlayerId) => {
+      activeSocket?.emit('vote:cast', {
+        clientActionId: generateActionId(),
+        targetPlayerId,
+      });
+      set({ myVoteTarget: targetPlayerId });
+    },
+  };
+});

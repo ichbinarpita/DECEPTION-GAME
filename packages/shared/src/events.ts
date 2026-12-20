@@ -1,4 +1,5 @@
 import type {
+  ChaosPreset,
   ClueCard,
   ClueReaction,
   ClientMatchSnapshot,
@@ -7,6 +8,23 @@ import type {
   SabotageKind,
   TruthTimelinePayload,
 } from './types.js';
+
+export interface PublicLobbySnapshot {
+  roomId: string;
+  roomCode: string;
+  hostUserId: string;
+  preset: ChaosPreset;
+  maxPlayers: number;
+  status: 'LOBBY' | 'IN_MATCH' | 'ENDED';
+  matchId: string | null;
+  players: Array<{
+    userId: string;
+    displayName: string;
+    isReady: boolean;
+    isConnected: boolean;
+    isHost: boolean;
+  }>;
+}
 
 export interface ClientToServerEvents {
   'room:reconnect': (p: { reconnectToken: string; lastAckSeq: number }) => void;
@@ -51,6 +69,7 @@ export interface ClientToServerEvents {
 }
 
 export interface ServerToClientEvents {
+  'lobby:updated': (lobby: PublicLobbySnapshot) => void;
   'match:snapshot': (snapshot: ClientMatchSnapshot) => void;
   'match:phase_change': (p: { phase: Phase; round: number; endsAtMs: number }) => void;
   'clue:received': (clue: ClueCard) => void;

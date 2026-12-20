@@ -1,13 +1,14 @@
 import { createDeceptionServer } from './gateway/socketServer.js';
 
 const PORT = Number(process.env.PORT ?? 3001);
+const HOST = process.env.HOST ?? '0.0.0.0';
 const DATABASE_URL = process.env.DATABASE_URL;
 
 async function main(): Promise<void> {
   const server = await createDeceptionServer({ databaseUrl: DATABASE_URL });
-  const boundPort = await server.listen(PORT);
+  const boundPort = await server.listen(PORT, HOST);
   console.log(
-    `[DECEPTION Server] Listening on http://127.0.0.1:${boundPort} (dbMode=${server.eventStore.mode})`
+    `[DECEPTION Server] Listening on http://${HOST}:${boundPort} (dbMode=${server.eventStore.mode})`
   );
 
   const shutdown = async () => {

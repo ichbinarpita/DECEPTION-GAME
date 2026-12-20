@@ -63,7 +63,7 @@ export interface DeceptionServerHandle {
   eventStore: EventStore;
   roomService: RoomService;
   jwtSecret: string;
-  listen: (port?: number) => Promise<number>;
+  listen: (port?: number, host?: string) => Promise<number>;
   close: () => Promise<void>;
 }
 
@@ -81,7 +81,17 @@ export async function createDeceptionServer(
   const app = express();
   const httpServer = createServer(app);
 
-  app.use(cors());
+  const emitLobbyUpdate = (room: RoomRecord): void => {
+    io.to(`room:${room.roomCode}`).emit('lobby:updated', roomService.toPublicLobby(room));
+  };
+
+  app.use(
+    cors({
+      origin: '*',
+      methods: ['GET', 'POST', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization'],
+    })
+  );
   app.use(express.json({ limit: '64kb' }));
 
   const io = new SocketIOServer<ClientToServerEvents, ServerToClientEvents>(httpServer, {
@@ -257,6 +267,7 @@ export async function createDeceptionServer(
         auth.displayName,
         jwtSecret
       );
+      emitLobbyUpdate(room);
       res.json({
         room: roomService.toPublicLobby(room),
         reconnectToken,
@@ -287,6 +298,7 @@ export async function createDeceptionServer(
     }
     try {
       const room = roomService.setReady(String(req.params.code), auth.userId, parsed.data.isReady);
+      emitLobbyUpdate(room);
       res.json({ room: roomService.toPublicLobby(room) });
     } catch (err) {
       sendRoomError(res, err);
@@ -307,6 +319,7 @@ export async function createDeceptionServer(
         auth.userId,
         parsed.data.preset
       );
+      emitLobbyUpdate(room);
       res.json({ room: roomService.toPublicLobby(room) });
     } catch (err) {
       sendRoomError(res, err);
@@ -371,6 +384,8 @@ export async function createDeceptionServer(
       roomService.markConnected(room.roomCode, session.userId, true);
       if (room.engine) {
         emitSnapshotToUser(room, session.userId);
+      } else {
+        emitLobbyUpdate(room);
       }
       return room;
     };
@@ -625,6 +640,10 @@ export async function createDeceptionServer(
           userSockets.delete(session.userId);
           if (session.roomCode) {
             roomService.markConnected(session.roomCode, session.userId, false);
+            const disconnectedRoom = roomService.getRoomByCode(session.roomCode);
+            if (disconnectedRoom && !disconnectedRoom.engine) {
+              emitLobbyUpdate(disconnectedRoom);
+            }
           }
         }
       }
@@ -638,9 +657,9 @@ export async function createDeceptionServer(
     eventStore,
     roomService,
     jwtSecret,
-    async listen(port = 3001): Promise<number> {
+    async listen(port = 3001, host = '0.0.0.0'): Promise<number> {
       return new Promise((resolve) => {
-        httpServer.listen(port, '127.0.0.1', () => {
+        httpServer.listen(port, host, () => {
           const addr = httpServer.address();
           resolve(typeof addr === 'object' && addr ? addr.port : port);
         });

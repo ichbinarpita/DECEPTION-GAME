@@ -1,0 +1,519 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import Svg, { Circle, G, Line, Rect, Text as SvgText } from 'react-native-svg';
+import {
+  FACILITY_GRAPH,
+  ROOM_MISSIONS,
+  areRoomsAdjacent,
+  type ClientMatchSnapshot,
+  type RoomId,
+  type SabotageKind,
+} from '@deception/shared';
+import { COLORS, ROOM_META, SABOTAGE_META, formatCountdown } from '../theme';
+
+interface FacilityMapProps {
+  snapshot: ClientMatchSnapshot;
+  onMove: (targetRoom: RoomId) => void;
+  onOpenMission: (missionId: string, room: RoomId) => void;
+  onSabotage: (kind: SabotageKind, targetRoom: RoomId) => void;
+  onDiagnosticPing: (targetRoom: RoomId) => void;
+}
+
+export function FacilityMap({
+  snapshot,
+  onMove,
+  onOpenMission,
+  onSabotage,
+  onDiagnosticPing,
+}: FacilityMapProps) {
+  const [nowMs, setNowMs] = useState(Date.now());
+  const [pingMode, setPingMode] = useState(false);
+
+  useEffect(() => {
+    const id = setInterval(() => setNowMs(Date.now()), 200);
+    return () => clearInterval(id);
+  }, []);
+
+  const { myState, publicPlayers, activeSabotages } = snapshot;
+  const currentRoom = myState.currentRoom;
+  const inTransit =
+    myState.transitTargetRoom !== null &&
+    myState.transitEndsAtMs !== null &&
+    nowMs < myState.transitEndsAtMs;
+
+  const transitProgress = inTransit && myState.transitEndsAtMs
+    ? Math.max(
+        0,
+        Math.min(
+          1,
+          1 - (myState.transitEndsAtMs - nowMs) / FACILITY_GRAPH.transitDurationMs
+        )
+      )
+    : 0;
+
+  const lockedRooms = new Set<RoomId>(
+    activeSabotages
+      .filter((s) => s.kind === 'BULKHEAD_LOCK' && s.targetRoom && s.endsAtMs > nowMs)
+      .map((s) => s.targetRoom!)
+  );
+  const driftRooms = new Set<RoomId>(
+    activeSabotages
+      .filter((s) => s.kind === 'TIMESTAMP_DRIFT' && s.targetRoom && s.endsAtMs > nowMs)
+      .map((s) => s.targetRoom!)
+  );
+  const blackoutActive = activeSabotages.some(
+    (s) => s.kind === 'SENSOR_BLACKOUT' && s.endsAtMs > nowMs
+  );
+
+  // Count visible players per room
+  const occupantsByRoom: Partial<Record<RoomId, string[]>> = {};
+  for (const p of publicPlayers) {
+    if (p.visibleRoom && !p.isContained) {
+      occupantsByRoom[p.visibleRoom] = [
+        ...(occupantsByRoom[p.visibleRoom] ?? []),
+        p.displayName.slice(0, 6),
+      ];
+    }
+  }
+
+  const roomMissions = ROOM_MISSIONS[currentRoom] ?? [];
+  const isSaboteur = myState.team === 'SABOTEUR' && !myState.isContained;
+  const canPing = myState.isContained && myState.diagnosticPingAvailable;
+
+  const handleNodePress = (roomId: RoomId) => {
+    if (pingMode && canPing) {
+      onDiagnosticPing(roomId);
+      setPingMode(false);
+      return;
+    }
+    if (myState.isContained || inTransit || roomId === currentRoom) return;
+    if (!areRoomsAdjacent(currentRoom, roomId)) return;
+    if (lockedRooms.has(currentRoom) || lockedRooms.has(roomId)) return;
+    onMove(roomId);
+  };
+
+  return (
+    <ScrollView contentContainerStyle={styles.container}>
+      {/* Active Sabotage Alerts */}
+      {(blackoutActive || lockedRooms.size > 0 || driftRooms.size > 0) && (
+        <View style={styles.sabBanner}>
+          <Text style={styles.sabBannerText}>
+            {blackoutActive ? '⚠ SENSOR BLACKOUT  ' : ''}
+            {lockedRooms.size > 0 ? `🔒 LOCK: ${[...lockedRooms].join(', ')}  ` : ''}
+            {driftRooms.size > 0 ? `⏱ DRIFT: ${[...driftRooms].join(', ')}` : ''}
+          </Text>
+        </View>
+      )}
+
+      {/* Containment Notice */}
+      {myState.isContained && (
+        <View style={styles.containedBanner}>
+          <Text style={styles.containedTitle}>IN CONTAINMENT</Text>
+          <Text style={styles.containedSub}>
+            {canPing
+              ? 'Tap Diagnostic Ping, then tap any room to drop an anonymous clue.'
+              : 'Diagnostic Ping used for this round.'}
+          </Text>
+          {canPing && (
+            <Pressable
+              style={[styles.pingToggle, pingMode && styles.pingToggleActive]}
+              onPress={() => setPingMode((v) => !v)}
+            >
+              <Text style={styles.pingToggleText}>
+                {pingMode ? 'Cancel Ping Selection' : 'Arm Diagnostic Ping'}
+              </Text>
+            </Pressable>
+          )}
+        </View>
+      )}
+
+      {/* 6-Node Tactical SVG Graph */}
+      <View style={styles.mapCard}>
+        <Svg width="100%" height={370} viewBox="0 0 360 370">
+          {/* Corridor Edges & Door Labels D1–D8 */}
+          {FACILITY_GRAPH.edges.map((edge) => {
+            const a = ROOM_META[edge.from];
+            const b = ROOM_META[edge.to];
+            const isConnectedToCurrent =
+              edge.from === currentRoom || edge.to === currentRoom;
+            const isLockedEdge =
+              lockedRooms.has(edge.from) || lockedRooms.has(edge.to);
+            const mx = (a.x + b.x) / 2;
+            const my = (a.y + b.y) / 2;
+
+            return (
+              <G key={edge.doorId}>
+                <Line
+                  x1={a.x}
+                  y1={a.y}
+                  x2={b.x}
+                  y2={b.y}
+                  stroke={
+                    isLockedEdge
+                      ? COLORS.crimson
+                      : isConnectedToCurrent
+                      ? COLORS.cyan
+                      : 'rgba(148,163,184,0.32)'
+                  }
+                  strokeWidth={isConnectedToCurrent ? 3 : 2}
+                  strokeDasharray={isLockedEdge ? '6,5' : undefined}
+                />
+                <Rect
+                  x={mx - 14}
+                  y={my - 9}
+                  width={28}
+                  height={18}
+                  rx={5}
+                  fill="#0B1220"
+                  stroke={isLockedEdge ? COLORS.crimson : 'rgba(148,163,184,0.35)'}
+                  strokeWidth={1}
+                />
+                <SvgText
+                  x={mx}
+                  y={my + 4}
+                  fill={isLockedEdge ? COLORS.crimson : COLORS.textMuted}
+                  fontSize={9}
+                  fontWeight="bold"
+                  textAnchor="middle"
+                >
+                  {edge.doorId}
+                </SvgText>
+              </G>
+            );
+          })}
+
+          {/* 6 Facility Room Nodes */}
+          {FACILITY_GRAPH.nodes.map((roomId) => {
+            const meta = ROOM_META[roomId];
+            const isCurrent = roomId === currentRoom;
+            const isTarget = inTransit && roomId === myState.transitTargetRoom;
+            const isAdj =
+              !myState.isContained &&
+              !inTransit &&
+              areRoomsAdjacent(currentRoom, roomId) &&
+              !lockedRooms.has(currentRoom) &&
+              !lockedRooms.has(roomId);
+            const isLocked = lockedRooms.has(roomId);
+            const isDrifted = driftRooms.has(roomId);
+            const count = occupantsByRoom[roomId]?.length ?? 0;
+
+            const fill = isCurrent
+              ? 'rgba(34,211,238,0.22)'
+              : isTarget
+              ? 'rgba(245,158,11,0.22)'
+              : isLocked
+              ? 'rgba(244,63,94,0.20)'
+              : pingMode
+              ? 'rgba(167,139,250,0.20)'
+              : 'rgba(15,23,42,0.92)';
+
+            const stroke = isCurrent
+              ? COLORS.cyan
+              : isTarget
+              ? COLORS.amber
+              : isLocked
+              ? COLORS.crimson
+              : pingMode
+              ? COLORS.violet
+              : isAdj
+              ? 'rgba(34,211,238,0.7)'
+              : 'rgba(148,163,184,0.38)';
+
+            return (
+              <G key={roomId} onPress={() => handleNodePress(roomId)}>
+                <Circle
+                  cx={meta.x}
+                  cy={meta.y}
+                  r={isCurrent ? 36 : 31}
+                  fill={fill}
+                  stroke={stroke}
+                  strokeWidth={isCurrent || isAdj || isTarget ? 2.8 : 1.5}
+                />
+                <SvgText
+                  x={meta.x}
+                  y={meta.y + 3}
+                  fill={COLORS.text}
+                  fontSize={11}
+                  fontWeight="bold"
+                  textAnchor="middle"
+                >
+                  {meta.short}
+                </SvgText>
+                {count > 0 && (
+                  <G>
+                    <Circle
+                      cx={meta.x + 22}
+                      cy={meta.y - 22}
+                      r={10}
+                      fill={COLORS.cyan}
+                    />
+                    <SvgText
+                      x={meta.x + 22}
+                      y={meta.y - 18.5}
+                      fill="#060A13"
+                      fontSize={10}
+                      fontWeight="bold"
+                      textAnchor="middle"
+                    >
+                      {count}
+                    </SvgText>
+                  </G>
+                )}
+                {isDrifted && (
+                  <SvgText
+                    x={meta.x}
+                    y={meta.y - 16}
+                    fill={COLORS.amber}
+                    fontSize={9}
+                    fontWeight="bold"
+                    textAnchor="middle"
+                  >
+                    +30s
+                  </SvgText>
+                )}
+                {isAdj && (
+                  <SvgText
+                    x={meta.x}
+                    y={meta.y + 18}
+                    fill={COLORS.cyan}
+                    fontSize={8}
+                    textAnchor="middle"
+                  >
+                    TAP MOVE
+                  </SvgText>
+                )}
+              </G>
+            );
+          })}
+        </Svg>
+
+        {/* Live 3.5s Transit Bar */}
+        {inTransit && myState.transitTargetRoom && (
+          <View style={styles.transitBox}>
+            <Text style={styles.transitLabel}>
+              IN TRANSIT → {ROOM_META[myState.transitTargetRoom].label} (
+              {formatCountdown(myState.transitEndsAtMs ?? nowMs, nowMs)})
+            </Text>
+            <View style={styles.progressTrack}>
+              <View
+                style={[styles.progressFill, { width: `${Math.round(transitProgress * 100)}%` }]}
+              />
+            </View>
+          </View>
+        )}
+
+        {/* Visible players in current/visible rooms */}
+        <View style={styles.playersRow}>
+          <Text style={styles.sectionMini}>
+            Location: <Text style={styles.boldCyan}>{ROOM_META[currentRoom].label}</Text>
+          </Text>
+          <Text style={styles.sectionMini}>
+            Visible: {(occupantsByRoom[currentRoom] ?? []).join(', ') || 'Alone'}
+          </Text>
+        </View>
+      </View>
+
+      {/* Quick Adjacent Move Buttons (great for touch ergonomics on small phones) */}
+      {!myState.isContained && !inTransit && (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Corridor Controls</Text>
+          <View style={styles.chipWrap}>
+            {FACILITY_GRAPH.nodes
+              .filter((r) => areRoomsAdjacent(currentRoom, r))
+              .map((roomId) => {
+                const blocked = lockedRooms.has(currentRoom) || lockedRooms.has(roomId);
+                return (
+                  <Pressable
+                    key={roomId}
+                    disabled={blocked}
+                    style={[styles.moveBtn, blocked && styles.disabledBtn]}
+                    onPress={() => handleNodePress(roomId)}
+                  >
+                    <Text style={styles.moveBtnText}>
+                      {blocked ? `🔒 ${ROOM_META[roomId].short}` : `→ ${ROOM_META[roomId].label}`}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+          </View>
+        </View>
+      )}
+
+      {/* Room Missions */}
+      {!myState.isContained && !inTransit && roomMissions.length > 0 && (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>
+            Available Missions in {ROOM_META[currentRoom].label}
+          </Text>
+          <View style={styles.chipWrap}>
+            {roomMissions.map((mid) => (
+              <Pressable
+                key={mid}
+                style={styles.missionBtn}
+                onPress={() => onOpenMission(mid, currentRoom)}
+              >
+                <Text style={styles.missionBtnText}>
+                  {mid === 'CONTROL_CLOCK_CALIBRATION'
+                    ? '⏱ Calibrate Clocks'
+                    : `⚡ ${mid.replace(/_/g, ' ')}`}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+      )}
+
+      {/* Saboteur Disruption Toolkit */}
+      {isSaboteur && (
+        <View style={[styles.card, styles.sabCard]}>
+          <View style={styles.rowBetween}>
+            <Text style={[styles.cardTitle, { color: COLORS.crimson }]}>
+              Sabotage Toolkit
+            </Text>
+            <Text style={styles.energyBadge}>
+              Energy: {myState.disruptionEnergy ?? 0}
+            </Text>
+          </View>
+          <View style={styles.chipWrap}>
+            {(['SENSOR_BLACKOUT', 'TIMESTAMP_DRIFT', 'BULKHEAD_LOCK'] as const).map(
+              (kind) => {
+                const meta = SABOTAGE_META[kind];
+                const canAfford = (myState.disruptionEnergy ?? 0) >= meta.cost;
+                return (
+                  <Pressable
+                    key={kind}
+                    disabled={!canAfford}
+                    style={[styles.sabBtn, !canAfford && styles.disabledBtn]}
+                    onPress={() => onSabotage(kind, currentRoom)}
+                  >
+                    <Text style={styles.sabBtnTitle}>
+                      {meta.label} ({meta.cost})
+                    </Text>
+                    <Text style={styles.sabBtnSub}>{meta.desc}</Text>
+                  </Pressable>
+                );
+              }
+            )}
+          </View>
+        </View>
+      )}
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { paddingBottom: 24, gap: 12 },
+  sabBanner: {
+    backgroundColor: COLORS.crimsonBg,
+    borderWidth: 1,
+    borderColor: COLORS.crimson,
+    borderRadius: 12,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+  },
+  sabBannerText: { color: COLORS.crimson, fontWeight: '700', fontSize: 12, textAlign: 'center' },
+  containedBanner: {
+    backgroundColor: COLORS.violetBg,
+    borderWidth: 1,
+    borderColor: COLORS.violet,
+    borderRadius: 12,
+    padding: 12,
+    gap: 6,
+  },
+  containedTitle: { color: COLORS.violet, fontWeight: '800', fontSize: 13 },
+  containedSub: { color: COLORS.textMuted, fontSize: 12 },
+  pingToggle: {
+    alignSelf: 'flex-start',
+    backgroundColor: COLORS.violet,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    marginTop: 4,
+  },
+  pingToggleActive: { backgroundColor: COLORS.crimson },
+  pingToggleText: { color: '#060A13', fontWeight: '800', fontSize: 12 },
+  mapCard: {
+    backgroundColor: COLORS.glass,
+    borderWidth: 1,
+    borderColor: COLORS.glassBorder,
+    borderRadius: 16,
+    padding: 10,
+    gap: 8,
+  },
+  transitBox: { gap: 4, paddingHorizontal: 6 },
+  transitLabel: { color: COLORS.amber, fontSize: 11, fontWeight: '700' },
+  progressTrack: {
+    height: 6,
+    borderRadius: 4,
+    backgroundColor: 'rgba(148,163,184,0.2)',
+    overflow: 'hidden',
+  },
+  progressFill: { height: '100%', backgroundColor: COLORS.amber },
+  playersRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingHorizontal: 6,
+    paddingTop: 4,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(148,163,184,0.12)',
+  },
+  sectionMini: { color: COLORS.textMuted, fontSize: 12 },
+  boldCyan: { color: COLORS.cyan, fontWeight: '700' },
+  card: {
+    backgroundColor: COLORS.glass,
+    borderWidth: 1,
+    borderColor: COLORS.glassBorder,
+    borderRadius: 14,
+    padding: 12,
+    gap: 8,
+  },
+  sabCard: { borderColor: 'rgba(244,63,94,0.45)' },
+  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  cardTitle: { color: COLORS.text, fontWeight: '700', fontSize: 13 },
+  energyBadge: {
+    color: COLORS.crimson,
+    backgroundColor: COLORS.crimsonBg,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  moveBtn: {
+    backgroundColor: COLORS.cyanBg,
+    borderWidth: 1,
+    borderColor: COLORS.cyan,
+    borderRadius: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+  },
+  moveBtnText: { color: COLORS.cyan, fontWeight: '700', fontSize: 12 },
+  missionBtn: {
+    backgroundColor: COLORS.emeraldBg,
+    borderWidth: 1,
+    borderColor: COLORS.emerald,
+    borderRadius: 10,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+  },
+  missionBtnText: { color: COLORS.emerald, fontWeight: '700', fontSize: 12 },
+  sabBtn: {
+    flexGrow: 1,
+    minWidth: '45%',
+    backgroundColor: COLORS.crimsonBg,
+    borderWidth: 1,
+    borderColor: 'rgba(244,63,94,0.6)',
+    borderRadius: 10,
+    padding: 9,
+  },
+  sabBtnTitle: { color: COLORS.crimson, fontWeight: '800', fontSize: 12 },
+  sabBtnSub: { color: COLORS.textMuted, fontSize: 10, marginTop: 2 },
+  disabledBtn: { opacity: 0.4 },
+});

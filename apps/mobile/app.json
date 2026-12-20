@@ -1,0 +1,32 @@
+{
+  "expo": {
+    "name": "DECEPTION",
+    "slug": "deception-mobile",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "scheme": "deception",
+    "backgroundColor": "#070B14",
+    "splash": {
+      "backgroundColor": "#070B14"
+    },
+    "ios": {
+      "supportsTablet": false
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#070B14"
+      },
+      "package": "com.deception.facility"
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "favicon": ""
+    },
+    "plugins": ["expo-router"],
+    "experiments": {
+      "typedRoutes": false
+    }
+  }
+}

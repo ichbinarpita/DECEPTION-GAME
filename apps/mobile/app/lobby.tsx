@@ -1,0 +1,287 @@
+import React, { useEffect } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useRouter } from 'expo-router';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useMatchStore } from '../src/store/matchStore';
+import { CHAOS_PRESETS, COLORS } from '../src/theme';
+
+export default function LobbyScreen() {
+  const router = useRouter();
+  const {
+    user,
+    lobby,
+    snapshot,
+    connected,
+    errorBanner,
+    clearError,
+    toggleReady,
+    updatePreset,
+    startMatch,
+    leaveToHome,
+  } = useMatchStore();
+
+  useEffect(() => {
+    if (snapshot) {
+      router.replace('/match');
+    }
+  }, [snapshot, router]);
+
+  if (!lobby || !user) {
+    return (
+      <SafeAreaView style={styles.safe}>
+        <View style={styles.center}>
+          <Text style={styles.muted}>No active lobby.</Text>
+          <Pressable style={styles.btn} onPress={() => router.replace('/')}>
+            <Text style={styles.btnText}>Back Home</Text>
+          </Pressable>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  const me = lobby.players.find((p) => p.userId === user.id);
+  const isHost = lobby.hostUserId === user.id;
+  const allReady = lobby.players.every((p) => p.isReady);
+  const canStart =
+    isHost && lobby.players.length >= 4 && lobby.players.length <= 8 && allReady;
+
+  return (
+    <SafeAreaView style={styles.safe}>
+      <ScrollView contentContainerStyle={styles.container}>
+        <View style={styles.topRow}>
+          <Pressable
+            onPress={() => {
+              leaveToHome();
+              router.replace('/');
+            }}
+          >
+            <Text style={styles.backText}>← Leave</Text>
+          </Pressable>
+          <View style={styles.connPill}>
+            <View
+              style={[
+                styles.dot,
+                { backgroundColor: connected ? COLORS.emerald : COLORS.crimson },
+              ]}
+            />
+            <Text style={styles.connText}>{connected ? 'LIVE' : 'CONNECTING'}</Text>
+          </View>
+        </View>
+
+        <View style={styles.codeCard}>
+          <Text style={styles.codeLabel}>PRIVATE ROOM CODE</Text>
+          <Text style={styles.codeValue}>{lobby.roomCode}</Text>
+          <Text style={styles.codeSub}>
+            Share this 6-character code with 4–8 players
+          </Text>
+        </View>
+
+        {errorBanner && (
+          <Pressable style={styles.errorBox} onPress={clearError}>
+            <Text style={styles.errorText}>⚠ {errorBanner}</Text>
+          </Pressable>
+        )}
+
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>
+            Operatives ({lobby.players.length}/{lobby.maxPlayers})
+          </Text>
+          {lobby.players.map((p) => (
+            <View key={p.userId} style={styles.playerRow}>
+              <View style={styles.playerInfo}>
+                <View
+                  style={[
+                    styles.dot,
+                    { backgroundColor: p.isConnected ? COLORS.emerald : COLORS.textDim },
+                  ]}
+                />
+                <Text style={styles.playerName}>
+                  {p.displayName} {p.isHost ? '★' : ''}
+                </Text>
+              </View>
+              <Text
+                style={[
+                  styles.readyBadge,
+                  {
+                    color: p.isReady ? COLORS.emerald : COLORS.amber,
+                    backgroundColor: p.isReady ? COLORS.emeraldBg : COLORS.amberBg,
+                  },
+                ]}
+              >
+                {p.isReady ? 'READY' : 'WAITING'}
+              </Text>
+            </View>
+          ))}
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>
+            Chaos Preset {isHost ? '(Host)' : '(Host controlled)'}
+          </Text>
+          <View style={styles.presetGrid}>
+            {CHAOS_PRESETS.map((preset) => {
+              const selected = lobby.preset === preset.id;
+              return (
+                <Pressable
+                  key={preset.id}
+                  disabled={!isHost}
+                  style={[
+                    styles.presetBtn,
+                    selected && styles.presetBtnActive,
+                    !isHost && !selected && { opacity: 0.5 },
+                  ]}
+                  onPress={() => updatePreset(preset.id)}
+                >
+                  <Text
+                    style={[
+                      styles.presetLabel,
+                      selected && { color: COLORS.cyan },
+                    ]}
+                  >
+                    {preset.label}
+                  </Text>
+                  <Text style={styles.presetDesc}>{preset.desc}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+
+        <Pressable
+          style={[
+            styles.readyToggleBtn,
+            me?.isReady && { backgroundColor: COLORS.amberBg, borderColor: COLORS.amber },
+          ]}
+          onPress={() => toggleReady(!(me?.isReady ?? false))}
+        >
+          <Text
+            style={[
+              styles.readyToggleText,
+              me?.isReady && { color: COLORS.amber },
+            ]}
+          >
+            {me?.isReady ? 'Set Not Ready' : 'Mark Ready'}
+          </Text>
+        </Pressable>
+
+        {isHost && (
+          <Pressable
+            disabled={!canStart}
+            style={[styles.startBtn, !canStart && styles.disabled]}
+            onPress={async () => {
+              await startMatch();
+            }}
+          >
+            <Text style={styles.startBtnText}>
+              {lobby.players.length < 4
+                ? `Need ${4 - lobby.players.length} More Player(s)`
+                : !allReady
+                ? 'Waiting For All Ready'
+                : 'Start Match'}
+            </Text>
+          </Pressable>
+        )}
+      </ScrollView>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  safe: { flex: 1, backgroundColor: COLORS.bg },
+  center: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 12 },
+  muted: { color: COLORS.textMuted },
+  container: { padding: 16, gap: 12 },
+  topRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  backText: { color: COLORS.cyan, fontWeight: '700', fontSize: 13 },
+  connPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: COLORS.glass,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 99,
+    borderWidth: 1,
+    borderColor: COLORS.glassBorder,
+  },
+  dot: { width: 8, height: 8, borderRadius: 4 },
+  connText: { color: COLORS.text, fontSize: 10, fontWeight: '800' },
+  codeCard: {
+    backgroundColor: COLORS.glassStrong,
+    borderWidth: 1.5,
+    borderColor: COLORS.cyan,
+    borderRadius: 18,
+    padding: 18,
+    alignItems: 'center',
+    gap: 4,
+  },
+  codeLabel: { color: COLORS.cyan, fontSize: 10, fontWeight: '800', letterSpacing: 1.5 },
+  codeValue: { color: COLORS.text, fontSize: 38, fontWeight: '900', letterSpacing: 8 },
+  codeSub: { color: COLORS.textMuted, fontSize: 12 },
+  errorBox: {
+    backgroundColor: COLORS.crimsonBg,
+    borderWidth: 1,
+    borderColor: COLORS.crimson,
+    borderRadius: 12,
+    padding: 10,
+  },
+  errorText: { color: COLORS.crimson, fontSize: 12, fontWeight: '700' },
+  card: {
+    backgroundColor: COLORS.glass,
+    borderWidth: 1,
+    borderColor: COLORS.glassBorder,
+    borderRadius: 14,
+    padding: 14,
+    gap: 8,
+  },
+  sectionTitle: { color: COLORS.text, fontWeight: '800', fontSize: 13 },
+  playerRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 6,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(148,163,184,0.1)',
+  },
+  playerInfo: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  playerName: { color: COLORS.text, fontWeight: '700', fontSize: 14 },
+  readyBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, fontSize: 10, fontWeight: '800' },
+  presetGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  presetBtn: {
+    minWidth: '46%',
+    flexGrow: 1,
+    backgroundColor: 'rgba(11,18,32,0.85)',
+    borderWidth: 1,
+    borderColor: COLORS.glassBorder,
+    borderRadius: 10,
+    padding: 9,
+    gap: 2,
+  },
+  presetBtnActive: { borderColor: COLORS.cyan, backgroundColor: COLORS.cyanBg },
+  presetLabel: { color: COLORS.text, fontWeight: '800', fontSize: 12 },
+  presetDesc: { color: COLORS.textMuted, fontSize: 10 },
+  readyToggleBtn: {
+    backgroundColor: COLORS.emeraldBg,
+    borderWidth: 1,
+    borderColor: COLORS.emerald,
+    borderRadius: 12,
+    paddingVertical: 13,
+    alignItems: 'center',
+  },
+  readyToggleText: { color: COLORS.emerald, fontWeight: '900', fontSize: 14 },
+  startBtn: {
+    backgroundColor: COLORS.cyan,
+    borderRadius: 12,
+    paddingVertical: 14,
+    alignItems: 'center',
+  },
+  startBtnText: { color: '#060A13', fontWeight: '900', fontSize: 15 },
+  btn: {
+    backgroundColor: COLORS.cyan,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 10,
+  },
+  btnText: { color: '#060A13', fontWeight: '800' },
+  disabled: { opacity: 0.45 },
+});
