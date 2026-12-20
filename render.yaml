@@ -3,7 +3,7 @@ services:
     name: deception-server
     runtime: node
     plan: free
-    buildCommand: corepack enable && pnpm install --frozen-lockfile && pnpm --filter @deception/shared build && pnpm --filter @deception/server build
+    buildCommand: pnpm install --frozen-lockfile --prod=false && pnpm --filter @deception/shared build && pnpm --filter @deception/server build
     startCommand: pnpm --filter @deception/server start
     healthCheckPath: /health
     envVars:
