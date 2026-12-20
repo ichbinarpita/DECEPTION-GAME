@@ -65,6 +65,11 @@ export type AvatarColor = (typeof AVATAR_COLORS)[number];
 export const EMOTE_KINDS = ['SUS', 'ALIBI', 'LIAR', 'THINK', 'NICE'] as const;
 export type EmoteKind = (typeof EMOTE_KINDS)[number];
 
+export const DIALOGUE_MOODS = ['CALM', 'ACCUSE', 'DEFEND', 'SHOCKED', 'SMUG'] as const;
+export type DialogueMood = (typeof DIALOGUE_MOODS)[number];
+
+export const MAX_VOICE_CLIP_BASE64_LEN = 160 * 1024;
+
 export const COSMETIC_HEADGEAR_IDS = [
   'NONE',
   'FEDORA',

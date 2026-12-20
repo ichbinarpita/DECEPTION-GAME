@@ -6,6 +6,7 @@ import type {
   ClueReaction,
   ClientMatchSnapshot,
   CosmeticHeadgearId,
+  DialogueMood,
   EmoteKind,
   MapId,
   Phase,
@@ -82,7 +83,18 @@ export interface ClientToServerEvents {
     clueId: string;
     reaction: ClueReaction;
   }) => void;
-  'chat:message': (p: { clientActionId: string; text: string }) => void;
+  'chat:message': (p: {
+    clientActionId: string;
+    text: string;
+    mood?: DialogueMood;
+    targetPlayerId?: string;
+  }) => void;
+  'voice:state': (p: { speaking: boolean; micEnabled: boolean }) => void;
+  'voice:clip': (p: {
+    audioBase64: string;
+    mimeType: string;
+    durationMs: number;
+  }) => void;
   'chat:whisper': (p: {
     clientActionId: string;
     targetPlayerId: string;
@@ -124,7 +136,21 @@ export interface ServerToClientEvents {
   }) => void;
   'clue:received': (clue: ClueCard) => void;
   'pinboard:updated': (pinnedClue: ClueCard) => void;
-  'chat:broadcast': (p: { senderId: string; text: string; sentAtMs: number }) => void;
+  'chat:broadcast': (p: {
+    senderId: string;
+    text: string;
+    sentAtMs: number;
+    mood?: DialogueMood;
+    targetPlayerId?: string;
+  }) => void;
+  'voice:state': (p: { playerId: string; speaking: boolean }) => void;
+  'voice:clip': (p: {
+    playerId: string;
+    displayName: string;
+    audioBase64: string;
+    mimeType: string;
+    durationMs: number;
+  }) => void;
   'chat:whisper_received': (p: {
     fromPlayerId: string;
     text: string;

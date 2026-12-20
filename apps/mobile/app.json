@@ -7,20 +7,24 @@
     "userInterfaceStyle": "dark",
     "scheme": "deception",
     "icon": "./assets/icon.png",
-    "backgroundColor": "#0F172A",
+    "backgroundColor": "#0A0B0D",
     "splash": {
       "image": "./assets/splash-icon.png",
       "resizeMode": "contain",
-      "backgroundColor": "#0F172A"
+      "backgroundColor": "#0A0B0D"
     },
     "ios": {
-      "supportsTablet": false
+      "supportsTablet": false,
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "DECEPTION uses your microphone only when you enable Voice Chat in live multiplayer rooms."
+      }
     },
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#0F172A"
+        "backgroundColor": "#0A0B0D"
       },
+      "permissions": ["android.permission.RECORD_AUDIO"],
       "package": "com.deception.game"
     },
     "web": {

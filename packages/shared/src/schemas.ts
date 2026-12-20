@@ -1,6 +1,13 @@
 import { z } from 'zod';
 import { FACILITY_GRAPH } from './facilityGraph.js';
-import { AVATAR_IDS, COSMETIC_HEADGEAR_IDS, EMOTE_KINDS, VISOR_TINT_IDS } from './types.js';
+import {
+  AVATAR_IDS,
+  COSMETIC_HEADGEAR_IDS,
+  DIALOGUE_MOODS,
+  EMOTE_KINDS,
+  MAX_VOICE_CLIP_BASE64_LEN,
+  VISOR_TINT_IDS,
+} from './types.js';
 
 export const RoomIdSchema = z.enum(FACILITY_GRAPH.nodes);
 
@@ -115,9 +122,24 @@ export const ClueReactSchema = z.object({
   reaction: ClueReactionSchema,
 });
 
+export const DialogueMoodSchema = z.enum(DIALOGUE_MOODS);
+
 export const ChatMessageSchema = z.object({
   clientActionId: ClientActionIdSchema,
   text: z.string().trim().min(1).max(280),
+  mood: DialogueMoodSchema.optional(),
+  targetPlayerId: IdSchema.optional(),
+});
+
+export const VoiceStateSchema = z.object({
+  speaking: z.boolean(),
+  micEnabled: z.boolean(),
+});
+
+export const VoiceClipSchema = z.object({
+  audioBase64: z.string().min(16).max(MAX_VOICE_CLIP_BASE64_LEN),
+  mimeType: z.string().min(3).max(64),
+  durationMs: z.number().finite().min(100).max(15_000),
 });
 
 export const ChatWhisperSchema = z.object({
@@ -214,4 +236,6 @@ export const ClientEventSchemas = {
   'action:scan_shard': ActionScanShardSchema,
   'action:tech_logs': ActionTechLogsSchema,
   'pinboard:link_clues': PinboardLinkCluesSchema,
+  'voice:state': VoiceStateSchema,
+  'voice:clip': VoiceClipSchema,
 } as const;

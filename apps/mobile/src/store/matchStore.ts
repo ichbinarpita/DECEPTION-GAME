@@ -14,6 +14,7 @@ import type {
   ClueReaction,
   CosmeticHeadgearId,
   DataShard3D,
+  DialogueMood,
   EmoteKind,
   MapId,
   PublicLobbySnapshot,
@@ -28,6 +29,7 @@ import type {
   VisorTintId,
 } from '@deception/shared';
 import { playFeedback } from '../utils/feedback';
+import { playVoiceClip } from '../utils/voiceChat';
 import { generateActionId } from '../utils/id';
 import type { FloatingEmoteItem } from '../components/FloatingEmotes';
 
@@ -135,6 +137,9 @@ export interface ChatItem {
   text: string;
   sentAtMs: number;
   isWhisper?: boolean;
+  mood?: DialogueMood;
+  targetPlayerId?: string;
+  isVoice?: boolean;
 }
 
 interface AuthUser {
@@ -182,9 +187,14 @@ interface MatchStoreState {
   leaderboard: LeaderboardRow[];
   publicRooms: PublicLobbySnapshot[];
   cameraMode: 'CLOSE' | 'OVERHEAD';
+  speakingPlayerIds: string[];
+  voiceDeafened: boolean;
 
   setServerUrl: (url: string) => void;
   setCameraMode: (mode: 'CLOSE' | 'OVERHEAD') => void;
+  toggleVoiceDeafened: () => void;
+  sendVoiceState: (speaking: boolean, micEnabled: boolean) => void;
+  sendVoiceClip: (clip: { audioBase64: string; mimeType: string; durationMs: number }) => void;
   clearError: () => void;
   clearAlert: () => void;
   clearTechDoorLogs: () => void;
@@ -271,7 +281,7 @@ interface MatchStoreState {
   shareClue: (clueId: string, redactField?: 'actor' | 'room' | 'timeWindow') => void;
   forgeClue: (clueId: string, field: 'actor' | 'room', fakeValue: string) => void;
   reactToClue: (clueId: string, reaction: ClueReaction) => void;
-  sendChat: (text: string) => void;
+  sendChat: (text: string, mood?: DialogueMood, targetPlayerId?: string) => void;
   sendWhisper: (targetPlayerId: string, text: string) => void;
   castVote: (targetPlayerId: string | 'SKIP') => void;
 }
@@ -359,9 +369,12 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
     leaderboard: [],
     publicRooms: [],
     cameraMode: 'CLOSE',
+    speakingPlayerIds: [],
+    voiceDeafened: false,
 
     setServerUrl: (url) => set({ serverUrl: url }),
     setCameraMode: (mode) => set({ cameraMode: mode }),
+    toggleVoiceDeafened: () => set((s) => ({ voiceDeafened: !s.voiceDeafened })),
     clearError: () => set({ errorBanner: null }),
     clearAlert: () => set({ alertBanner: null }),
     clearTechDoorLogs: () => set({ techDoorLogs: null }),
@@ -975,6 +988,36 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
               senderId: msg.senderId,
               text: msg.text,
               sentAtMs: msg.sentAtMs,
+              mood: msg.mood ?? 'CALM',
+              targetPlayerId: msg.targetPlayerId,
+            },
+          ],
+        }));
+      });
+
+      socket.on('voice:state', (ev) => {
+        if (get().blockedUserIds.includes(ev.playerId)) return;
+        set((state) => {
+          const without = state.speakingPlayerIds.filter((id) => id !== ev.playerId);
+          return {
+            speakingPlayerIds: ev.speaking ? [...without, ev.playerId] : without,
+          };
+        });
+      });
+
+      socket.on('voice:clip', (clip) => {
+        if (get().blockedUserIds.includes(clip.playerId)) return;
+        playVoiceClip(clip, get().soundMuted || get().voiceDeafened);
+        set((state) => ({
+          chatMessages: [
+            ...state.chatMessages.slice(-99),
+            {
+              id: `vc_${clip.playerId}_${Date.now()}`,
+              senderId: clip.playerId,
+              text: `VOICE TRANSMISSION (${Math.max(1, Math.round(clip.durationMs / 1000))}s)`,
+              sentAtMs: Date.now(),
+              mood: 'CALM',
+              isVoice: true,
             },
           ],
         }));
@@ -1112,13 +1155,23 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
       });
     },
 
-    sendChat: (text) => {
+    sendChat: (text, mood = 'CALM', targetPlayerId) => {
       const cleaned = text.trim();
       if (!cleaned) return;
       activeSocket?.emit('chat:message', {
         clientActionId: generateActionId(),
         text: cleaned,
+        mood,
+        ...(targetPlayerId ? { targetPlayerId } : {}),
       });
+    },
+
+    sendVoiceState: (speaking, micEnabled) => {
+      activeSocket?.emit('voice:state', { speaking, micEnabled });
+    },
+
+    sendVoiceClip: (clip) => {
+      activeSocket?.emit('voice:clip', clip);
     },
 
     sendWhisper: (targetPlayerId, text) => {

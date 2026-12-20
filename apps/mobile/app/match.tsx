@@ -22,9 +22,20 @@ import { PhaseBanner } from '../src/components/PhaseBanner';
 import { Pinboard } from '../src/components/Pinboard';
 import { RoleBriefingModal } from '../src/components/RoleBriefingModal';
 import { VotingOverlay } from '../src/components/VotingOverlay';
+import {
+  IconAlert,
+  IconCamera,
+  IconMic,
+  IconMicOff,
+  IconRadar,
+  IconSpeaker,
+  IconSpeakerOff,
+  IconTerminal,
+} from '../src/components/GameIcons';
 import { useMatchStore } from '../src/store/matchStore';
 import { COLORS, ROLE_INFO, clueBadgeStyle, formatCountdown } from '../src/theme';
 import { setAmbientMood } from '../src/utils/feedback';
+import { startVoiceRecording, stopVoiceRecording } from '../src/utils/voiceChat';
 
 export default function MatchScreen() {
   const router = useRouter();
@@ -65,6 +76,11 @@ export default function MatchScreen() {
     requestTechDoorLogs,
     clearTechDoorLogs,
     linkClues,
+    speakingPlayerIds,
+    voiceDeafened,
+    toggleVoiceDeafened,
+    sendVoiceState,
+    sendVoiceClip,
     clearError,
     clearAlert,
     toggleSoundMuted,
@@ -114,6 +130,7 @@ export default function MatchScreen() {
     nearbyShard: null,
   });
   const [briefingOrbitActive, setBriefingOrbitActive] = useState(false);
+  const [hudPttActive, setHudPttActive] = useState(false);
 
   // Dramatic 3-second 3D Spotlight Orbit cutscene on match BRIEFING reveal
   useEffect(() => {
@@ -318,7 +335,11 @@ export default function MatchScreen() {
                       <Text style={styles.camToggleText}>{viewModeLabel}</Text>
                     </Pressable>
                     <Pressable onPress={toggleSoundMuted}>
-                      <Text style={{ fontSize: 13 }}>{soundMuted ? '🔇' : '🔊'}</Text>
+                      {soundMuted ? (
+                        <IconSpeakerOff size={15} color={COLORS.textMuted} />
+                      ) : (
+                        <IconSpeaker size={15} color={COLORS.emerald} />
+                      )}
                     </Pressable>
                   </View>
                 </View>
@@ -425,14 +446,53 @@ export default function MatchScreen() {
           <VirtualThumbstick onMoveChange={setMoveVec} />
         </View>
 
-        {/* Bottom-Right Floating Context Actions */}
+        {/* Bottom-Right Floating Context Actions + Push-to-Talk Mic Pill */}
         <View style={styles.floatingActions}>
+          {!snapshot.myState.isContained && (
+            <Pressable
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 6,
+                backgroundColor: hudPttActive ? COLORS.crimson : COLORS.glassStrong,
+                borderWidth: 1.5,
+                borderColor: hudPttActive ? COLORS.text : COLORS.emerald,
+                borderRadius: 3,
+                paddingHorizontal: 11,
+                paddingVertical: 8,
+              }}
+              onPressIn={async () => {
+                if (await startVoiceRecording()) {
+                  setHudPttActive(true);
+                  sendVoiceState(true, true);
+                }
+              }}
+              onPressOut={async () => {
+                if (!hudPttActive) return;
+                setHudPttActive(false);
+                sendVoiceState(false, false);
+                const clip = await stopVoiceRecording();
+                if (clip) sendVoiceClip(clip);
+              }}
+            >
+              {hudPttActive ? (
+                <IconMic size={14} color={COLORS.text} />
+              ) : (
+                <IconMicOff size={14} color={COLORS.emerald} />
+              )}
+              <Text style={{ color: hudPttActive ? COLORS.text : COLORS.emerald, fontSize: 10.5, fontWeight: '800' }}>
+                {hudPttActive ? 'TX LIVE' : 'HOLD PTT'}
+              </Text>
+            </Pressable>
+          )}
+
           {!watchingCctvRoom && !snapshot.myState.isContained && proximity.nearbyShard && (
             <Pressable
-              style={styles.shardBtn}
+              style={[styles.shardBtn, { flexDirection: 'row', alignItems: 'center', gap: 5 }]}
               onPress={() => scanShard(proximity.nearbyShard!.shardId)}
             >
-              <Text style={styles.shardBtnText}>🔍 SCAN SHARD</Text>
+              <IconRadar size={13} color="#0A0B0D" />
+              <Text style={styles.shardBtnText}>SCAN SHARD</Text>
             </Pressable>
           )}
 
@@ -441,19 +501,21 @@ export default function MatchScreen() {
             proximity.nearEmergencyButton &&
             !snapshot.myState.emergencyMeetingUsed && (
               <Pressable
-                style={styles.emergencyBtn}
+                style={[styles.emergencyBtn, { flexDirection: 'row', alignItems: 'center', gap: 5 }]}
                 onPress={callEmergencyMeeting}
               >
-                <Text style={styles.emergencyBtnText}>🚨 EMERGENCY</Text>
+                <IconAlert size={13} color={COLORS.text} />
+                <Text style={styles.emergencyBtnText}>EMERGENCY</Text>
               </Pressable>
             )}
 
           {!watchingCctvRoom && !snapshot.myState.isContained && proximity.nearCctvConsole && (
             <Pressable
-              style={styles.cctvConsoleBtn}
+              style={[styles.cctvConsoleBtn, { flexDirection: 'row', alignItems: 'center', gap: 5 }]}
               onPress={() => toggleCctv(true, 'HUB')}
             >
-              <Text style={styles.cctvConsoleBtnText}>📹 WATCH CAMS</Text>
+              <IconCamera size={13} color={COLORS.emerald} />
+              <Text style={styles.cctvConsoleBtnText}>WATCH CAMS</Text>
             </Pressable>
           )}
 
@@ -462,10 +524,11 @@ export default function MatchScreen() {
             snapshot.myState.role === 'TECHNICIAN' &&
             proximity.nearTechDesk && (
               <Pressable
-                style={styles.shardBtn}
+                style={[styles.shardBtn, { flexDirection: 'row', alignItems: 'center', gap: 5 }]}
                 onPress={requestTechDoorLogs}
               >
-                <Text style={styles.shardBtnText}>📋 DOOR LOGS</Text>
+                <IconTerminal size={13} color="#0A0B0D" />
+                <Text style={styles.shardBtnText}>DOOR LOGS</Text>
               </Pressable>
             )}
 
@@ -480,7 +543,7 @@ export default function MatchScreen() {
                     style={styles.ventBtn}
                     onPress={() => useVent(target)}
                   >
-                    <Text style={styles.ventBtnText}>🕳️ {target}</Text>
+                    <Text style={styles.ventBtnText}>VENT → {target}</Text>
                   </Pressable>
                 ))}
               </View>
@@ -488,7 +551,7 @@ export default function MatchScreen() {
 
           {!watchingCctvRoom && !snapshot.myState.isContained && nearbyTerminal && (
             <Pressable
-              style={styles.useTerminalBtn}
+              style={[styles.useTerminalBtn, { flexDirection: 'row', alignItems: 'center', gap: 5 }]}
               onPress={() =>
                 setActiveMission({
                   missionId: nearbyTerminal.missionId,
@@ -496,7 +559,8 @@ export default function MatchScreen() {
                 })
               }
             >
-              <Text style={styles.useTerminalText}>⚡ USE TERMINAL</Text>
+              <IconTerminal size={13} color="#0A0B0D" />
+              <Text style={styles.useTerminalText}>USE TERMINAL</Text>
             </Pressable>
           )}
 
@@ -765,6 +829,11 @@ export default function MatchScreen() {
               onSendWhisper={sendWhisper}
               onSendEmote={sendEmote}
               onTyping={sendTyping}
+              speakingPlayerIds={speakingPlayerIds}
+              voiceDeafened={voiceDeafened}
+              onToggleDeafen={toggleVoiceDeafened}
+              onVoiceState={sendVoiceState}
+              onVoiceClip={sendVoiceClip}
               onReadyToVote={markReadyToVote}
               onBlockUser={blockUser}
               onReportPlayer={(reportedUserId, category, chatExcerpt) => {

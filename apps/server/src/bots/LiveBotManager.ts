@@ -255,7 +255,9 @@ export class LiveBotManager {
       const chatRes = engine.sendChatMessage(
         bot.botId,
         reply,
-        nextActionId(bot, 'defend')
+        nextActionId(bot, 'defend'),
+        snap.myState.team === 'SABOTEUR' ? 'SMUG' : 'DEFEND',
+        challengerId
       );
       events.push(...chatRes.events);
       side?.onEmote?.(bot.botId, emote);
@@ -740,7 +742,9 @@ export class LiveBotManager {
           const cRes = engine.sendChatMessage(
             bot.botId,
             `Pinned card by ${this.playerName(snap, pinned.provenance.sharedBy)} conflicts with my Verified log!`,
-            nextActionId(bot, 'chat_contra')
+            nextActionId(bot, 'chat_contra'),
+            'ACCUSE',
+            pinned.provenance.sharedBy
           );
           events.push(...cRes.events);
           side?.onEmote?.(bot.botId, 'SUS');
@@ -772,7 +776,13 @@ export class LiveBotManager {
             status === 'EXPOSED_FORGERY'
               ? `I audited ${this.playerName(snap, targetClue.provenance.sharedBy)}'s card — it's a FORGERY!`
               : `I audited ${this.playerName(snap, targetClue.provenance.sharedBy)}'s card — confirmed TRUE.`;
-          const cRes = engine.sendChatMessage(bot.botId, msg, nextActionId(bot, 'chat_audit'));
+          const cRes = engine.sendChatMessage(
+            bot.botId,
+            msg,
+            nextActionId(bot, 'chat_audit'),
+            status === 'EXPOSED_FORGERY' ? 'ACCUSE' : 'CALM',
+            targetClue.provenance.sharedBy
+          );
           events.push(...cRes.events);
           postedTacticalChat = true;
         }
@@ -784,7 +794,8 @@ export class LiveBotManager {
         const cRes = engine.sendChatMessage(
           bot.botId,
           `Vouching for ${bot.lastRoomMateName.name}, we were in ${bot.lastRoomMateName.room} together.`,
-          nextActionId(bot, 'chat_vouch')
+          nextActionId(bot, 'chat_vouch'),
+          'CALM'
         );
         events.push(...cRes.events);
       } else if (snap.pinnedClues.length > 0 && bot.rng.next() < 0.55) {
@@ -792,12 +803,20 @@ export class LiveBotManager {
         const rx = snap.myState.team === 'SABOTEUR' ? 'DOUBT' : 'VOUCH';
         const rRes = engine.reactToClue(bot.botId, targetCard.clueId, rx, nextActionId(bot, 'rx'));
         events.push(...rRes.events);
+        const botMood =
+          snap.myState.team === 'SABOTEUR'
+            ? 'SMUG'
+            : snap.lastVoteResolution?.outcome === 'CONTAINED'
+            ? 'SHOCKED'
+            : 'CALM';
         const cRes = engine.sendChatMessage(
           bot.botId,
           snap.round === 1
             ? 'Skipping — not enough proof yet.'
             : `Keeping an eye on ${this.playerName(snap, targetCard.provenance.sharedBy)}.`,
-          nextActionId(bot, 'chat_gen')
+          nextActionId(bot, 'chat_gen'),
+          botMood,
+          targetCard.provenance.sharedBy
         );
         events.push(...cRes.events);
       }

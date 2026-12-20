@@ -1,12 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AVATAR_COLORS, AVATAR_IDS, COSMETIC_HEADGEAR_IDS, VISOR_TINT_IDS } from '@deception/shared';
+import { CharacterStage3D } from '../src/arena3d/CharacterStage3D';
+import type { StageCharacterInput } from '../src/arena3d/CharacterStageScene3D';
 import { AgentAvatar } from '../src/components/AgentAvatar';
+import { IconBot, IconLock, IconRadar, IconShield } from '../src/components/GameIcons';
 import { ReportModal } from '../src/components/ReportModal';
 import { useMatchStore } from '../src/store/matchStore';
-import { CHAOS_PRESETS, COLORS } from '../src/theme';
+import { CHAOS_PRESETS, COLORS, FONTS } from '../src/theme';
 
 export default function LobbyScreen() {
   const router = useRouter();
@@ -37,6 +40,18 @@ export default function LobbyScreen() {
     userId: string;
     name: string;
   } | null>(null);
+
+  const squad3D = useMemo<StageCharacterInput[]>(() => {
+    if (!lobby) return [];
+    return lobby.players.map((p) => ({
+      id: p.userId,
+      displayName: p.displayName,
+      color: p.avatarColor,
+      headgear: p.headgear,
+      visorTint: p.visorTint,
+      isReady: p.isReady,
+    }));
+  }, [lobby]);
 
   useEffect(() => {
     if (snapshot) {
@@ -86,13 +101,31 @@ export default function LobbyScreen() {
           </View>
         </View>
 
+        {/* Live 3D Squad Hangar */}
+        <View style={styles.hangarFrame}>
+          <CharacterStage3D
+            mode="LOBBY"
+            height={175}
+            accentColor={lobby.visibility === 'PUBLIC' ? COLORS.emerald : COLORS.amber}
+            squad={squad3D}
+          />
+          <View pointerEvents="none" style={styles.hangarStrip}>
+            <Text style={styles.hangarLabel}>
+              {lobby.visibility === 'PUBLIC' ? 'PUBLIC HANGAR' : 'CLASSIFIED BAY'} // {lobby.roomCode}
+            </Text>
+            <Text style={styles.hangarSub}>
+              {lobby.players.filter((p) => p.isReady).length}/{lobby.players.length} READY
+            </Text>
+          </View>
+        </View>
+
         <View style={styles.codeCard}>
           <Text style={styles.codeLabel}>
-            {lobby.visibility === 'PUBLIC' ? 'PUBLIC LOBBY CODE' : 'PRIVATE ROOM CODE'}
+            {lobby.visibility === 'PUBLIC' ? 'PUBLIC LOBBY ACCESS KEY' : 'PRIVATE ROOM ACCESS KEY'}
           </Text>
           <Text style={styles.codeValue}>{lobby.roomCode}</Text>
           <Text style={styles.codeSub}>
-            Share this 6-character code with 4–8 players
+            Share key with 4–8 operatives to deploy
           </Text>
         </View>
 
@@ -128,22 +161,15 @@ export default function LobbyScreen() {
                 />
                 <AgentAvatar avatarId={p.avatarId} color={p.avatarColor} size={28} />
                 <Text style={styles.playerName}>
-                  {p.displayName} {p.isHost ? '★' : ''}
+                  {p.displayName} {p.isHost ? '[HOST]' : ''}
                 </Text>
                 {p.isBot && (
-                  <Text
-                    style={{
-                      color: COLORS.violet,
-                      backgroundColor: COLORS.violetBg,
-                      paddingHorizontal: 6,
-                      paddingVertical: 2,
-                      borderRadius: 5,
-                      fontSize: 9,
-                      fontWeight: '800',
-                    }}
-                  >
-                    AI BOT
-                  </Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3, backgroundColor: COLORS.amberBg, paddingHorizontal: 5, paddingVertical: 2, borderRadius: 2 }}>
+                    <IconBot size={10} color={COLORS.amber} />
+                    <Text style={{ color: COLORS.amber, fontSize: 9, fontFamily: FONTS.mono, fontWeight: '700' }}>
+                      AI
+                    </Text>
+                  </View>
                 )}
               </View>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -270,7 +296,7 @@ export default function LobbyScreen() {
                   },
                 ]}
               >
-                🃏 Wildcard Roles: {lobby.wildcardsEnabled ? 'ON (Whistleblower / Scapegoat / Technician)' : 'OFF (Classic Roster)'}
+                WILDCARD ROLES: {lobby.wildcardsEnabled ? 'ON (WHISTLEBLOWER / SCAPEGOAT / TECH)' : 'OFF (STANDARD ROSTER)'}
               </Text>
             </Pressable>
           </View>
@@ -291,15 +317,17 @@ export default function LobbyScreen() {
                   void updateRoomVisibility('PRIVATE', lobby.autoFillBots, lobby.targetPlayers)
                 }
               >
-                <Text
-                  style={[
-                    styles.presetLabel,
-                    { textAlign: 'center' },
-                    lobby.visibility === 'PRIVATE' && { color: COLORS.cyan },
-                  ]}
-                >
-                  🔒 PRIVATE
-                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5 }}>
+                  <IconLock size={12} color={lobby.visibility === 'PRIVATE' ? COLORS.amber : COLORS.textMuted} />
+                  <Text
+                    style={[
+                      styles.presetLabel,
+                      lobby.visibility === 'PRIVATE' && { color: COLORS.amber },
+                    ]}
+                  >
+                    PRIVATE
+                  </Text>
+                </View>
               </Pressable>
               <Pressable
                 style={[
@@ -310,15 +338,17 @@ export default function LobbyScreen() {
                   void updateRoomVisibility('PUBLIC', lobby.autoFillBots, lobby.targetPlayers)
                 }
               >
-                <Text
-                  style={[
-                    styles.presetLabel,
-                    { textAlign: 'center' },
-                    lobby.visibility === 'PUBLIC' && { color: COLORS.emerald },
-                  ]}
-                >
-                  🌐 PUBLIC
-                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5 }}>
+                  <IconShield size={12} color={lobby.visibility === 'PUBLIC' ? COLORS.emerald : COLORS.textMuted} />
+                  <Text
+                    style={[
+                      styles.presetLabel,
+                      lobby.visibility === 'PUBLIC' && { color: COLORS.emerald },
+                    ]}
+                  >
+                    PUBLIC
+                  </Text>
+                </View>
               </Pressable>
             </View>
             <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -413,9 +443,12 @@ export default function LobbyScreen() {
         )}
 
         <View style={styles.card}>
-          <Text style={styles.sectionTitle}>
-            Facility Map {isHost ? '(Host)' : '(Host controlled)'}
-          </Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <IconRadar size={14} color={COLORS.emerald} />
+            <Text style={styles.sectionTitle}>
+              FACILITY MAP {isHost ? '(HOST)' : '(LOCKED)'}
+            </Text>
+          </View>
           <View style={{ flexDirection: 'row', gap: 8 }}>
             <Pressable
               disabled={!isHost}
@@ -429,12 +462,12 @@ export default function LobbyScreen() {
               <Text
                 style={[
                   styles.presetLabel,
-                  lobby.mapId === 'LAST_FACILITY' && { color: COLORS.cyan },
+                  lobby.mapId === 'LAST_FACILITY' && { color: COLORS.emerald },
                 ]}
               >
-                🏭 The Last Facility
+                THE LAST FACILITY
               </Text>
-              <Text style={styles.presetDesc}>Brushed metal deck · classic</Text>
+              <Text style={styles.presetDesc}>Brushed metal deck</Text>
             </Pressable>
             <Pressable
               disabled={!isHost}
@@ -448,10 +481,10 @@ export default function LobbyScreen() {
               <Text
                 style={[
                   styles.presetLabel,
-                  lobby.mapId === 'CRYO_STATION_ZERO' && { color: '#67E8F9' },
+                  lobby.mapId === 'CRYO_STATION_ZERO' && { color: COLORS.amber },
                 ]}
               >
-                ❄ Cryo-Station Zero
+                CRYO-STATION ZERO
               </Text>
               <Text style={styles.presetDesc}>Frost plating · steam mist</Text>
             </Pressable>
@@ -563,13 +596,33 @@ const styles = StyleSheet.create({
   connText: { color: COLORS.text, fontSize: 10, fontWeight: '800' },
   codeCard: {
     backgroundColor: COLORS.glassStrong,
-    borderWidth: 1.5,
-    borderColor: COLORS.cyan,
-    borderRadius: 18,
-    padding: 18,
+    borderWidth: 1,
+    borderLeftWidth: 3,
+    borderColor: COLORS.glassBorder,
+    borderLeftColor: COLORS.amber,
+    borderRadius: 3,
+    padding: 14,
     alignItems: 'center',
-    gap: 4,
+    gap: 3,
   },
+  hangarFrame: {
+    borderWidth: 1,
+    borderColor: COLORS.glassBorder,
+    borderRadius: 3,
+    overflow: 'hidden',
+    backgroundColor: COLORS.bg,
+  },
+  hangarStrip: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.glassBorder,
+    backgroundColor: COLORS.glassStrong,
+  },
+  hangarLabel: { color: COLORS.amber, fontSize: 10, fontFamily: FONTS.mono, fontWeight: '700', letterSpacing: 1.2 },
+  hangarSub: { color: COLORS.emerald, fontSize: 10, fontFamily: FONTS.mono, fontWeight: '700' },
   codeLabel: { color: COLORS.cyan, fontSize: 10, fontWeight: '800', letterSpacing: 1.5 },
   codeValue: { color: COLORS.text, fontSize: 38, fontWeight: '900', letterSpacing: 8 },
   codeSub: { color: COLORS.textMuted, fontSize: 12 },

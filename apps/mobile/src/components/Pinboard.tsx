@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Modal,
   Pressable,
@@ -10,16 +10,22 @@ import {
 } from 'react-native';
 import Svg, { Line } from 'react-native-svg';
 import {
+  DIALOGUE_MOODS,
   EMOTE_KINDS,
   FACILITY_GRAPH,
   type ClientMatchSnapshot,
   type ClueCard,
   type ClueLink,
   type ClueReaction,
+  type DialogueMood,
   type EmoteKind,
 } from '@deception/shared';
+import { CharacterStage3D } from '../arena3d/CharacterStage3D';
+import type { DialogueStageState } from '../arena3d/CharacterStageScene3D';
 import type { ChatItem, TypingItem } from '../store/matchStore';
-import { COLORS, clueBadgeStyle } from '../theme';
+import { COLORS, FONTS, clueBadgeStyle } from '../theme';
+import { startVoiceRecording, stopVoiceRecording } from '../utils/voiceChat';
+import { IconLink, IconMic, IconMicOff, IconSpeaker, IconSpeakerOff, IconTerminal } from './GameIcons';
 import { ReportModal } from './ReportModal';
 
 interface PinboardProps {
@@ -40,10 +46,15 @@ interface PinboardProps {
     label: 'CONTRADICTS' | 'CORROBORATES'
   ) => void;
   onAnalystAudit: (clueId: string) => void;
-  onSendChat: (text: string) => void;
+  onSendChat: (text: string, mood?: DialogueMood, targetPlayerId?: string) => void;
   onSendWhisper: (targetPlayerId: string, text: string) => void;
   onSendEmote?: (emote: EmoteKind) => void;
   onTyping?: (activity: string, isActive: boolean) => void;
+  speakingPlayerIds?: string[];
+  voiceDeafened?: boolean;
+  onToggleDeafen?: () => void;
+  onVoiceState?: (speaking: boolean, micEnabled: boolean) => void;
+  onVoiceClip?: (clip: { audioBase64: string; mimeType: string; durationMs: number }) => void;
   onReadyToVote: () => void;
   onBlockUser: (userId: string) => void;
   onReportPlayer: (
@@ -71,6 +82,11 @@ export function Pinboard({
   onSendWhisper,
   onSendEmote,
   onTyping,
+  speakingPlayerIds = [],
+  voiceDeafened = false,
+  onToggleDeafen,
+  onVoiceState,
+  onVoiceClip,
   onReadyToVote,
   onBlockUser,
   onReportPlayer,
@@ -101,6 +117,96 @@ export function Pinboard({
   );
   const [quickTargetRoom, setQuickTargetRoom] = useState<string>('POWER');
 
+  // Cinematic Episode-Style 3D Stage & Mood Selector + Push-to-Talk Voice
+  const [boardView, setBoardView] = useState<'STAGE' | 'PINBOARD' | 'SPLIT'>('SPLIT');
+  const [selectedMood, setSelectedMood] = useState<DialogueMood>('CALM');
+  const [msgIdxOffset, setMsgIdxOffset] = useState(0);
+  const [typedLen, setTypedLen] = useState(0);
+  const [pttActive, setPttActive] = useState(false);
+
+  const activeMsg = useMemo<ChatItem | null>(() => {
+    if (chatMessages.length === 0) return null;
+    const idx = Math.max(0, chatMessages.length - 1 - msgIdxOffset);
+    return chatMessages[idx] ?? null;
+  }, [chatMessages, msgIdxOffset]);
+
+  useEffect(() => {
+    setMsgIdxOffset(0);
+  }, [chatMessages.length]);
+
+  useEffect(() => {
+    setTypedLen(0);
+    if (!activeMsg) return;
+    const targetLen = activeMsg.text.length;
+    const id = setInterval(() => {
+      setTypedLen((prev) => {
+        if (prev >= targetLen) {
+          clearInterval(id);
+          return targetLen;
+        }
+        return prev + 2;
+      });
+    }, 24);
+    return () => clearInterval(id);
+  }, [activeMsg?.id, activeMsg?.text]);
+
+  const dialogueStage = useMemo<DialogueStageState>(() => {
+    const activeVoiceSpeakerId = speakingPlayerIds[speakingPlayerIds.length - 1];
+    const speakerId =
+      activeVoiceSpeakerId ?? activeMsg?.senderId ?? snapshot.myState.playerId;
+    const spPub =
+      snapshot.publicPlayers.find((p) => p.playerId === speakerId) ??
+      snapshot.publicPlayers[0];
+    const tgtId = activeMsg?.targetPlayerId;
+    const tgtPub = tgtId
+      ? snapshot.publicPlayers.find((p) => p.playerId === tgtId)
+      : undefined;
+    const isSpeaking =
+      Boolean(activeVoiceSpeakerId) ||
+      Boolean(activeMsg && typedLen < activeMsg.text.length);
+    return {
+      speaker: spPub
+        ? {
+            id: spPub.playerId,
+            displayName: spPub.displayName,
+            color: spPub.avatarColor ?? COLORS.emerald,
+            headgear: spPub.headgear,
+            visorTint: spPub.visorTint,
+          }
+        : null,
+      target: tgtPub
+        ? {
+            id: tgtPub.playerId,
+            displayName: tgtPub.displayName,
+            color: tgtPub.avatarColor ?? COLORS.amber,
+            headgear: tgtPub.headgear,
+            visorTint: tgtPub.visorTint,
+          }
+        : null,
+      mood: activeVoiceSpeakerId ? 'CALM' : activeMsg?.mood ?? selectedMood,
+      speaking: isSpeaking,
+    };
+  }, [activeMsg, selectedMood, snapshot.publicPlayers, snapshot.myState.playerId, speakingPlayerIds, typedLen]);
+
+  const handlePttIn = async () => {
+    if (snapshot.myState.isContained) return;
+    const ok = await startVoiceRecording();
+    if (ok) {
+      setPttActive(true);
+      onVoiceState?.(true, true);
+    }
+  };
+
+  const handlePttOut = async () => {
+    if (!pttActive) return;
+    setPttActive(false);
+    onVoiceState?.(false, false);
+    const clip = await stopVoiceRecording();
+    if (clip) {
+      onVoiceClip?.(clip);
+    }
+  };
+
   const playerName = (pid?: string) => {
     if (!pid) return 'Unknown';
     if (pid === 'CONTAINMENT_PING') return 'Containment Ping';
@@ -122,7 +228,93 @@ export function Pinboard({
 
   return (
     <View style={styles.container}>
+      {/* Segmented View Toggle: STAGE / SPLIT / PINBOARD */}
+      <View style={{ flexDirection: 'row', gap: 6 }}>
+        {(['STAGE', 'SPLIT', 'PINBOARD'] as const).map((v) => {
+          const active = boardView === v;
+          return (
+            <Pressable
+              key={v}
+              style={{
+                flex: 1,
+                borderWidth: 1,
+                borderColor: active ? COLORS.amber : COLORS.glassBorder,
+                backgroundColor: active ? COLORS.amberBg : COLORS.glass,
+                borderRadius: 2,
+                paddingVertical: 5,
+                alignItems: 'center',
+              }}
+              onPress={() => setBoardView(v)}
+            >
+              <Text
+                style={{
+                  color: active ? COLORS.amber : COLORS.textMuted,
+                  fontSize: 10,
+                  fontFamily: FONTS.mono,
+                  fontWeight: '700',
+                  letterSpacing: 1,
+                }}
+              >
+                {v}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+
+      {/* Episode-Style Interactive 3D Dialogue Stage */}
+      {(boardView === 'STAGE' || boardView === 'SPLIT') && (
+        <Pressable
+          style={{
+            borderWidth: 1,
+            borderColor: speakingPlayerIds.length > 0 ? COLORS.emerald : COLORS.glassBorder,
+            borderRadius: 3,
+            overflow: 'hidden',
+            backgroundColor: COLORS.bg,
+          }}
+          onPress={() => {
+            if (chatMessages.length > 1) {
+              setMsgIdxOffset((o) => (o + 1) % Math.min(chatMessages.length, 6));
+            }
+          }}
+        >
+          <CharacterStage3D
+            mode="DIALOGUE"
+            height={boardView === 'STAGE' ? 235 : 138}
+            dialogue={dialogueStage}
+          />
+          <View
+            style={{
+              backgroundColor: COLORS.glassStrong,
+              borderTopWidth: 1,
+              borderTopColor: COLORS.glassBorder,
+              paddingHorizontal: 10,
+              paddingVertical: 7,
+              gap: 2,
+            }}
+          >
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Text style={{ color: COLORS.amber, fontSize: 10, fontFamily: FONTS.mono, fontWeight: '700' }}>
+                {activeMsg ? playerName(activeMsg.senderId).toUpperCase() : 'BRIEFING ROOM'}
+                {activeMsg?.mood ? ` // ${activeMsg.mood}` : ''}
+              </Text>
+              {speakingPlayerIds.length > 0 && (
+                <Text style={{ color: COLORS.emerald, fontSize: 9.5, fontFamily: FONTS.mono, fontWeight: '700' }}>
+                  ● LIVE AUDIO
+                </Text>
+              )}
+            </View>
+            <Text numberOfLines={2} style={{ color: COLORS.text, fontSize: 12, lineHeight: 16 }}>
+              {activeMsg
+                ? activeMsg.text.slice(0, Math.max(typedLen, 1))
+                : 'Select a mood below and transmit evidence or press-and-hold the mic.'}
+            </Text>
+          </View>
+        </Pressable>
+      )}
+
       {/* TOP HALF: Shared Evidence Pinboard */}
+      {(boardView === 'PINBOARD' || boardView === 'SPLIT') && (
       <View style={styles.pinboardPane}>
         <View style={styles.paneHeader}>
           <Text style={styles.paneTitle}>
@@ -321,14 +513,17 @@ export function Pinboard({
                           }
                         }}
                       >
-                        <Text
-                          style={[
-                            styles.reactText,
-                            linkSourceId === clue.clueId && { color: COLORS.crimson },
-                          ]}
-                        >
-                          {linkSourceId && linkSourceId !== clue.clueId ? '🔗 PAIR' : '🔗 LINK'}
-                        </Text>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
+                          <IconLink size={10} color={linkSourceId === clue.clueId ? COLORS.crimson : COLORS.textMuted} />
+                          <Text
+                            style={[
+                              styles.reactText,
+                              linkSourceId === clue.clueId && { color: COLORS.crimson },
+                            ]}
+                          >
+                            {linkSourceId && linkSourceId !== clue.clueId ? 'PAIR' : 'LINK'}
+                          </Text>
+                        </View>
                       </Pressable>
                     )}
                   </View>
@@ -338,6 +533,7 @@ export function Pinboard({
           )}
         </ScrollView>
       </View>
+      )}
 
       {/* BOTTOM HALF: Tabbed Drawer (Case File / Chat / Whisper) */}
       <View style={styles.drawerPane}>
@@ -537,23 +733,93 @@ export function Pinboard({
                 </View>
               </View>
             )}
+            {/* 1-Tap Mood Selector Strip for Episode 3D Dialogue Stage */}
+            <View style={{ flexDirection: 'row', gap: 4 }}>
+              {DIALOGUE_MOODS.map((m) => {
+                const active = selectedMood === m;
+                return (
+                  <Pressable
+                    key={m}
+                    style={{
+                      flex: 1,
+                      borderWidth: 1,
+                      borderColor: active ? COLORS.crimson : COLORS.glassBorder,
+                      backgroundColor: active ? COLORS.crimsonBg : COLORS.glass,
+                      borderRadius: 2,
+                      paddingVertical: 3,
+                      alignItems: 'center',
+                    }}
+                    onPress={() => setSelectedMood(m)}
+                  >
+                    <Text
+                      style={{
+                        color: active ? COLORS.crimson : COLORS.textMuted,
+                        fontSize: 8.5,
+                        fontFamily: FONTS.mono,
+                        fontWeight: '700',
+                      }}
+                    >
+                      {m}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
             <View style={styles.inputRow}>
               <Pressable
                 style={{
                   borderWidth: 1,
-                  borderColor: showQuickChat ? COLORS.cyan : COLORS.glassBorder,
-                  backgroundColor: showQuickChat ? COLORS.cyanBg : 'rgba(15,23,42,0.85)',
-                  borderRadius: 10,
-                  paddingHorizontal: 8,
+                  borderColor: showQuickChat ? COLORS.amber : COLORS.glassBorder,
+                  backgroundColor: showQuickChat ? COLORS.amberBg : COLORS.glass,
+                  borderRadius: 2,
+                  paddingHorizontal: 7,
                   justifyContent: 'center',
                 }}
                 onPress={() => setShowQuickChat((v) => !v)}
               >
-                <Text style={{ color: COLORS.cyan, fontSize: 12, fontWeight: '900' }}>⚡</Text>
+                <IconTerminal size={14} color={COLORS.amber} />
               </Pressable>
+              <Pressable
+                disabled={snapshot.myState.isContained}
+                style={{
+                  borderWidth: 1,
+                  borderColor: pttActive ? COLORS.crimson : COLORS.emerald,
+                  backgroundColor: pttActive ? COLORS.crimsonBg : COLORS.emeraldBg,
+                  borderRadius: 2,
+                  paddingHorizontal: 8,
+                  justifyContent: 'center',
+                }}
+                onPressIn={() => void handlePttIn()}
+                onPressOut={() => void handlePttOut()}
+              >
+                {pttActive ? (
+                  <IconMic size={14} color={COLORS.crimson} />
+                ) : (
+                  <IconMicOff size={14} color={COLORS.emerald} />
+                )}
+              </Pressable>
+              {onToggleDeafen && (
+                <Pressable
+                  style={{
+                    borderWidth: 1,
+                    borderColor: voiceDeafened ? COLORS.crimson : COLORS.glassBorder,
+                    backgroundColor: COLORS.glass,
+                    borderRadius: 2,
+                    paddingHorizontal: 7,
+                    justifyContent: 'center',
+                  }}
+                  onPress={onToggleDeafen}
+                >
+                  {voiceDeafened ? (
+                    <IconSpeakerOff size={14} color={COLORS.crimson} />
+                  ) : (
+                    <IconSpeaker size={14} color={COLORS.textMuted} />
+                  )}
+                </Pressable>
+              )}
               <TextInput
                 style={styles.input}
-                placeholder="Discuss evidence..."
+                placeholder="Transmit message..."
                 placeholderTextColor={COLORS.textDim}
                 value={chatText}
                 editable={!snapshot.myState.isContained}
@@ -562,7 +828,7 @@ export function Pinboard({
                   onTyping?.('is typing...', txt.trim().length > 0);
                 }}
                 onSubmitEditing={() => {
-                  onSendChat(chatText);
+                  onSendChat(chatText, selectedMood);
                   onTyping?.('is typing...', false);
                   setChatText('');
                 }}
@@ -571,12 +837,12 @@ export function Pinboard({
                 style={styles.sendBtn}
                 disabled={snapshot.myState.isContained}
                 onPress={() => {
-                  onSendChat(chatText);
+                  onSendChat(chatText, selectedMood);
                   onTyping?.('is typing...', false);
                   setChatText('');
                 }}
               >
-                <Text style={styles.sendBtnText}>Send</Text>
+                <Text style={styles.sendBtnText}>SEND</Text>
               </Pressable>
             </View>
           </View>

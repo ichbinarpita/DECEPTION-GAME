@@ -1,42 +1,58 @@
+import { Platform } from 'react-native';
 import type { ChaosPreset, ClueCard, RoleId, RoomId, SabotageKind } from '@deception/shared';
 
+/**
+ * Classified Tactical Dossier Design System — AAA Matte Palette
+ * Sharp structural geometry, warm bone-white typography, restrained signal accents.
+ */
 export const COLORS = {
-  bg: '#060A13',
-  bgElevated: '#0B1220',
-  glass: 'rgba(15, 23, 42, 0.82)',
-  glassStrong: 'rgba(15, 23, 42, 0.94)',
-  glassBorder: 'rgba(148, 163, 184, 0.18)',
-  glassBorderActive: 'rgba(34, 211, 238, 0.55)',
-  text: '#F1F5F9',
-  textMuted: '#94A3B8',
-  textDim: '#64748B',
-  cyan: '#22D3EE',
-  cyanBg: 'rgba(34, 211, 238, 0.14)',
-  crimson: '#F43F5E',
-  crimsonBg: 'rgba(244, 63, 94, 0.14)',
-  amber: '#F59E0B',
-  amberBg: 'rgba(245, 158, 11, 0.14)',
-  emerald: '#10B981',
-  emeraldBg: 'rgba(16, 185, 129, 0.14)',
-  violet: '#A78BFA',
-  violetBg: 'rgba(167, 139, 250, 0.14)',
+  bg: '#0A0B0D',            // Deep Matte Obsidian
+  bgElevated: '#101318',
+  glass: '#13161B',         // Gunmetal Panel
+  glassStrong: '#161A21',
+  glassBorder: '#262B35',   // Hairline Structural Border
+  glassBorderActive: '#D99B26',
+  text: '#EDE9E0',          // Warm Bone-White
+  textMuted: '#8A919E',     // Muted Steel
+  textDim: '#575E6B',
+  cyan: '#2EC4B6',          // Surgical Emerald / Verified (replaces generic neon cyan)
+  cyanBg: 'rgba(46, 196, 182, 0.14)',
+  crimson: '#E63946',       // Signal Crimson primary danger/accent
+  crimsonBg: 'rgba(230, 57, 70, 0.14)',
+  amber: '#D99B26',         // Industrial Amber highlight
+  amberBg: 'rgba(217, 155, 38, 0.14)',
+  emerald: '#2EC4B6',       // Surgical Emerald verified status
+  emeraldBg: 'rgba(46, 196, 182, 0.14)',
+  violet: '#9AA4B5',        // Toned steel slate (no purple SaaS glow)
+  violetBg: 'rgba(154, 164, 181, 0.14)',
+} as const;
+
+export const FONTS = {
+  display: Platform.select({
+    web: '"Barlow Condensed", "Arial Narrow", sans-serif',
+    default: 'BarlowCondensed_700Bold',
+  }),
+  mono: Platform.select({
+    web: '"JetBrains Mono", ui-monospace, monospace',
+    default: 'JetBrainsMono_500Medium',
+  }),
 } as const;
 
 export const ROLE_INFO: Record<RoleId, { label: string; ability: string; accent: string }> = {
   INVESTIGATOR: {
     label: 'Investigator',
     ability: 'Receives 1 extra Private cross-reference clue each round.',
-    accent: COLORS.cyan,
+    accent: COLORS.emerald,
   },
   ENGINEER: {
     label: 'Engineer',
     ability: '20% faster repairs. Calibrate clocks in CONTROL to clear Timestamp Drift.',
-    accent: COLORS.cyan,
+    accent: COLORS.emerald,
   },
   SECURITY: {
     label: 'Security Officer',
     ability: 'Passive feed logs corridor door entry counts each round.',
-    accent: COLORS.cyan,
+    accent: COLORS.emerald,
   },
   MEDIC: {
     label: 'Medic',
@@ -46,12 +62,12 @@ export const ROLE_INFO: Record<RoleId, { label: string; ability: string; accent:
   ANALYST: {
     label: 'Analyst',
     ability: 'Once per match, Audit a pinned Clue Card to expose forgery.',
-    accent: COLORS.violet,
+    accent: COLORS.amber,
   },
   TECHNICIAN: {
     label: 'Technician',
-    ability: 'Walk to CONTROL desk to inspect the last 3 real D1–D8 sensor door crossings.',
-    accent: '#38BDF8',
+    ability: 'Walk to CONTROL desk to inspect the last 3 real D1-D8 sensor door crossings.',
+    accent: COLORS.emerald,
   },
   SABOTEUR: {
     label: 'Saboteur',
@@ -119,14 +135,14 @@ export function clueBadgeStyle(
   switch (visibleType) {
     case 'VERIFIED':
       return {
-        color: COLORS.cyan,
-        bg: COLORS.cyanBg,
+        color: COLORS.emerald,
+        bg: COLORS.emeraldBg,
         label: colorblindMode ? '● VERIFIED' : 'VERIFIED',
       };
     case 'PRIVATE':
       return {
-        color: COLORS.violet,
-        bg: COLORS.violetBg,
+        color: COLORS.text,
+        bg: 'rgba(237, 233, 224, 0.12)',
         label: colorblindMode ? '◆ PRIVATE' : 'PRIVATE',
       };
     case 'CONTEXTUAL':
@@ -138,22 +154,21 @@ export function clueBadgeStyle(
     case 'INCOMPLETE':
       return {
         color: COLORS.textMuted,
-        bg: 'rgba(148,163,184,0.14)',
+        bg: 'rgba(138, 145, 158, 0.14)',
         label: colorblindMode ? '○ INCOMPLETE' : 'INCOMPLETE',
       };
-    case 'UNVERIFIED':
     default:
       return {
-        color: COLORS.textDim,
-        bg: 'rgba(100,116,139,0.18)',
+        color: COLORS.crimson,
+        bg: COLORS.crimsonBg,
         label: colorblindMode ? '■ UNVERIFIED' : 'UNVERIFIED',
       };
   }
 }
 
-export function formatCountdown(targetMs: number, nowMs: number): string {
-  const remainingSec = Math.max(0, Math.ceil((targetMs - nowMs) / 1000));
-  const mm = String(Math.floor(remainingSec / 60)).padStart(2, '0');
-  const ss = String(remainingSec % 60).padStart(2, '0');
-  return `${mm}:${ss}`;
+export function formatCountdown(endsAtMs: number, nowMs: number): string {
+  const sec = Math.max(0, Math.ceil((endsAtMs - nowMs) / 1000));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
 }

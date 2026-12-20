@@ -14,6 +14,7 @@ import {
   RoomVisibilitySchema,
   VisorTintSchema,
   type ClientToServerEvents,
+  type DialogueMood,
   type ServerToClientEvents,
 } from '@deception/shared';
 import {
@@ -174,6 +175,8 @@ export async function createDeceptionServer(
     options.socketRateCapacity ?? 30,
     options.socketRateRefillPerSec ?? 12
   );
+  // Dedicated strict voice clip rate limiter (prevents audio spam / flooding)
+  const voiceRateLimiter = new TokenBucketRateLimiter(6, 0.8);
 
   // Track active socket IDs per userId for targeted zero-leak snapshot delivery
   const userSockets = new Map<string, Set<string>>();
@@ -212,6 +215,10 @@ export async function createDeceptionServer(
           senderId: ev.data.senderId as string,
           text: ev.message ?? '',
           sentAtMs: ev.timestampMs,
+          mood: (ev.data.mood as DialogueMood | undefined) ?? 'CALM',
+          ...(ev.data.targetPlayerId
+            ? { targetPlayerId: ev.data.targetPlayerId as string }
+            : {}),
         });
       }
       if (ev.type === 'WHISPER_SENT' && ev.data) {
@@ -1100,8 +1107,88 @@ export async function createDeceptionServer(
       const p = guardPacket('chat:message', ClientEventSchemas['chat:message'], raw);
       if (!p) return;
       runEngineAction(p.clientActionId, (room) =>
-        room.engine!.sendChatMessage(session.userId, p.text, p.clientActionId)
+        room.engine!.sendChatMessage(
+          session.userId,
+          p.text,
+          p.clientActionId,
+          p.mood,
+          p.targetPlayerId
+        )
       );
+    });
+
+    socket.on('voice:state', (raw) => {
+      const parsed = ClientEventSchemas['voice:state'].safeParse(raw);
+      if (!parsed.success) return;
+      const room = session.roomCode
+        ? roomService.getRoomByCode(session.roomCode)
+        : roomService.getRoomForUser(session.userId);
+      if (!room) return;
+      const senderContained =
+        room.engine?.getSnapshotForPlayer(session.userId).myState.isContained ?? false;
+      for (const uid of room.memberOrder) {
+        if (uid === session.userId) continue;
+        if (senderContained && room.engine) {
+          const recipContained =
+            room.engine.getSnapshotForPlayer(uid).myState.isContained;
+          if (!recipContained) continue;
+        }
+        const sids = userSockets.get(uid);
+        if (!sids) continue;
+        for (const sid of sids) {
+          io.to(sid).emit('voice:state', {
+            playerId: session.userId,
+            speaking: parsed.data.speaking && parsed.data.micEnabled,
+          });
+        }
+      }
+    });
+
+    socket.on('voice:clip', (raw) => {
+      if (!voiceRateLimiter.consume(socket.id)) {
+        socket.emit('match:error', {
+          code: 'RATE_LIMITED',
+          message: 'Voice transmission rate limit exceeded. Wait a moment.',
+        });
+        return;
+      }
+      const parsed = ClientEventSchemas['voice:clip'].safeParse(raw);
+      if (!parsed.success) {
+        socket.emit('match:error', {
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid or oversized voice clip (max 160KB).',
+        });
+        return;
+      }
+      const room = session.roomCode
+        ? roomService.getRoomByCode(session.roomCode)
+        : roomService.getRoomForUser(session.userId);
+      if (!room) return;
+
+      const senderContained =
+        room.engine?.getSnapshotForPlayer(session.userId).myState.isContained ?? false;
+      const member = room.members.get(session.userId);
+
+      // Zero-Leak Isolation: Contained players' voice clips NEVER reach alive players!
+      for (const uid of room.memberOrder) {
+        if (uid === session.userId) continue;
+        if (senderContained && room.engine) {
+          const recipContained =
+            room.engine.getSnapshotForPlayer(uid).myState.isContained;
+          if (!recipContained) continue;
+        }
+        const sids = userSockets.get(uid);
+        if (!sids) continue;
+        for (const sid of sids) {
+          io.to(sid).emit('voice:clip', {
+            playerId: session.userId,
+            displayName: member?.displayName ?? session.displayName,
+            audioBase64: parsed.data.audioBase64,
+            mimeType: parsed.data.mimeType,
+            durationMs: parsed.data.durationMs,
+          });
+        }
+      }
     });
 
     socket.on('chat:whisper', (raw) => {
@@ -1401,6 +1488,7 @@ export async function createDeceptionServer(
 
     socket.on('disconnect', () => {
       rateLimiter.delete(socket.id);
+      voiceRateLimiter.delete(socket.id);
       const set = userSockets.get(session.userId);
       if (set) {
         set.delete(socket.id);

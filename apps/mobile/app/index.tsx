@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -11,12 +11,21 @@ import {
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { BotDifficulty } from '@deception/shared';
-import { AVATAR_COLORS, AVATAR_IDS } from '@deception/shared';
-import { AgentAvatar } from '../src/components/AgentAvatar';
+import { CharacterStage3D } from '../src/arena3d/CharacterStage3D';
+import type { StageCharacterInput } from '../src/arena3d/CharacterStageScene3D';
 import { DailyCaseModal } from '../src/components/DailyCaseModal';
+import {
+  IconBot,
+  IconEye,
+  IconKey,
+  IconRadar,
+  IconSettings,
+  IconShield,
+  IconUsers,
+} from '../src/components/GameIcons';
 import { HowToPlayModal } from '../src/components/HowToPlayModal';
 import { useMatchStore } from '../src/store/matchStore';
-import { COLORS } from '../src/theme';
+import { COLORS, FONTS } from '../src/theme';
 
 export default function HomeScreen() {
   const router = useRouter();
@@ -28,13 +37,13 @@ export default function HomeScreen() {
     errorBanner,
     dailyStreak,
     colorblindMode,
-    selectedAvatarId,
     selectedAvatarColor,
-    setAvatarSelection,
-    clearError,
+    selectedHeadgear,
+    selectedVisorTint,
     publicRooms,
     fetchPublicRooms,
     quickPlay,
+    clearError,
     loginGuest,
     createRoom,
     startSoloMatch,
@@ -51,6 +60,20 @@ export default function HomeScreen() {
   const [showDailyCase, setShowDailyCase] = useState(false);
   const [showHowToPlay, setShowHowToPlay] = useState(false);
   const [showPublicLobbies, setShowPublicLobbies] = useState(false);
+  const [showJoinBox, setShowJoinBox] = useState(false);
+
+  const heroSquad = useMemo<StageCharacterInput[]>(
+    () => [
+      {
+        id: 'title_hero',
+        displayName: user?.displayName ?? 'OPERATIVE',
+        color: selectedAvatarColor,
+        headgear: selectedHeadgear,
+        visorTint: selectedVisorTint,
+      },
+    ],
+    [user?.displayName, selectedAvatarColor, selectedHeadgear, selectedVisorTint]
+  );
 
   const ensureSignedIn = async (): Promise<boolean> => {
     if (user) return true;
@@ -58,284 +81,249 @@ export default function HomeScreen() {
   };
 
   const handleQuickPlay = async () => {
-    const authed = await ensureSignedIn();
-    if (!authed) return;
-    const ok = await quickPlay(soloSize, soloDifficulty, true);
-    if (ok) router.push('/lobby');
-  };
-
-  const handleOpenPublicLobbies = async () => {
-    setShowPublicLobbies((v) => !v);
-    await fetchPublicRooms();
-  };
-
-  const handleJoinPublic = async (code: string) => {
-    const authed = await ensureSignedIn();
-    if (!authed) return;
-    const ok = await joinRoom(code);
-    if (ok) router.push('/lobby');
+    if (!(await ensureSignedIn())) return;
+    if (await quickPlay(soloSize, soloDifficulty, true)) router.push('/lobby');
   };
 
   const handlePlaySolo = async () => {
-    const authed = await ensureSignedIn();
-    if (!authed) return;
-    const ok = await startSoloMatch(soloSize, soloDifficulty, 'STANDARD');
-    if (ok) router.push('/match');
+    if (!(await ensureSignedIn())) return;
+    if (await startSoloMatch(soloSize, soloDifficulty, 'STANDARD')) router.push('/match');
   };
 
   const handleCreate = async () => {
-    const authed = await ensureSignedIn();
-    if (!authed) return;
-    const ok = await createRoom('STANDARD');
-    if (ok) router.push('/lobby');
+    if (!(await ensureSignedIn())) return;
+    if (await createRoom('STANDARD')) router.push('/lobby');
   };
 
   const handleJoin = async () => {
-    const authed = await ensureSignedIn();
-    if (!authed) return;
-    const ok = await joinRoom(roomCode);
-    if (ok) router.push('/lobby');
+    if (!(await ensureSignedIn())) return;
+    if (await joinRoom(roomCode)) router.push('/lobby');
+  };
+
+  const handleJoinPublic = async (code: string) => {
+    if (!(await ensureSignedIn())) return;
+    if (await joinRoom(code)) router.push('/lobby');
   };
 
   return (
     <SafeAreaView style={styles.safe}>
       <ScrollView contentContainerStyle={styles.container}>
-        <View style={styles.hero}>
-          <Text style={styles.badge}>THE LAST FACILITY · v2.0</Text>
-          <Text style={styles.title}>DECEPTION</Text>
-          <Text style={styles.tagline}>
-            Everyone has a secret. Nobody has the complete truth.
-          </Text>
-        </View>
-
-        {/* Quick Actions: Onboarding Guide & Profile/Settings */}
-        <View style={styles.utilityRow}>
-          <Pressable
-            style={styles.utilityBtn}
-            onPress={() => setShowHowToPlay(true)}
-          >
-            <Text style={styles.utilityText}>? How to Play</Text>
-          </Pressable>
-          <Pressable
-            style={styles.utilityBtn}
-            onPress={() => router.push('/profile')}
-          >
-            <Text style={styles.utilityText}>
-              ⚙ Profile{colorblindMode ? ' (CB)' : ''}
-            </Text>
-          </Pressable>
-        </View>
-
-        {/* Daily 60-Second Solo Deduction Case Card */}
-        <Pressable
-          style={styles.dailyCard}
-          onPress={() => setShowDailyCase(true)}
-        >
-          <View style={styles.dailyHeader}>
-            <Text style={styles.dailyKicker}>SOLO MODE · PLAY ANYTIME</Text>
-            <Text style={styles.dailyStreak}>🔥 Streak: {dailyStreak}</Text>
+        {/* Full-bleed atmospheric 3D Operative Hero Header */}
+        <View style={styles.heroFrame}>
+          <CharacterStage3D
+            mode="TITLE"
+            height={195}
+            accentColor={COLORS.crimson}
+            squad={heroSquad}
+          />
+          <View pointerEvents="none" style={styles.heroOverlay}>
+            <View style={styles.stampRow}>
+              <Text style={styles.sectorStamp}>SECTOR 09 // CLASSIFIED</Text>
+              <Text style={styles.verStamp}>BUILD 2.4</Text>
+            </View>
+            <View>
+              <Text style={styles.title}>DECEPTION</Text>
+              <Text style={styles.tagline}>
+                EVERYONE HAS A SECRET. NOBODY HOLDS THE TRUTH.
+              </Text>
+            </View>
           </View>
-          <Text style={styles.dailyTitle}>Daily 60-Second Deduction Case</Text>
-          <Text style={styles.dailySub}>
-            4 facility logs. 1 subtle forgery. Catch the Saboteur before time runs out.
-          </Text>
-        </Pressable>
+        </View>
 
         {errorBanner && (
           <Pressable style={styles.errorBox} onPress={clearError}>
-            <Text style={styles.errorText}>⚠ {errorBanner}</Text>
+            <Text style={styles.errorText}>ERR // {errorBanner}</Text>
           </Pressable>
         )}
 
-        <View style={styles.card}>
-          <Text style={styles.label}>Callsign (Guest Entry)</Text>
+        {/* Callsign Bar */}
+        <View style={styles.callsignBar}>
+          <Text style={styles.fieldLabel}>CALLSIGN</Text>
           <TextInput
-            style={styles.input}
-            placeholder="e.g. Arjun, Meera, Nova..."
+            style={styles.callsignInput}
+            placeholder="ENTER OPERATIVE ID..."
             placeholderTextColor={COLORS.textDim}
             value={displayName}
             editable={!user}
             maxLength={24}
             onChangeText={setDisplayName}
           />
-
-          <Text style={styles.label}>Tactical Avatar & Color</Text>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-            {AVATAR_IDS.map((aid) => {
-              const selected = selectedAvatarId === aid;
-              return (
-                <Pressable
-                  key={aid}
-                  style={{
-                    borderRadius: 99,
-                    borderWidth: selected ? 2 : 1,
-                    borderColor: selected ? selectedAvatarColor : 'transparent',
-                    padding: 2,
-                  }}
-                  onPress={() => void setAvatarSelection(aid, selectedAvatarColor)}
-                >
-                  <AgentAvatar avatarId={aid} color={selectedAvatarColor} size={32} />
-                </Pressable>
-              );
-            })}
-          </View>
-          <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
-            {AVATAR_COLORS.map((hex) => (
-              <Pressable
-                key={hex}
-                style={{
-                  width: 22,
-                  height: 22,
-                  borderRadius: 11,
-                  backgroundColor: hex,
-                  borderWidth: selectedAvatarColor === hex ? 2.5 : 0,
-                  borderColor: '#FFFFFF',
-                }}
-                onPress={() => void setAvatarSelection(selectedAvatarId, hex)}
-              />
-            ))}
-          </View>
-
           <Pressable
-            style={styles.serverToggle}
+            style={styles.serverChip}
             onPress={() => setShowServerConfig((v) => !v)}
           >
-            <Text style={styles.serverToggleText}>
-              {showServerConfig ? '▾ Hide Server URL' : '▸ Server URL (LAN / Wi-Fi)'}
-            </Text>
-            <Text style={styles.serverPreview}>{serverUrl}</Text>
+            <IconSettings size={14} color={COLORS.amber} />
           </Pressable>
-
-          {showServerConfig && (
-            <View style={styles.serverBox}>
-              <TextInput
-                style={styles.input}
-                placeholder="http://192.168.1.x:3001"
-                placeholderTextColor={COLORS.textDim}
-                autoCapitalize="none"
-                autoCorrect={false}
-                value={serverUrl}
-                onChangeText={setServerUrl}
-              />
-              <Text style={styles.hint}>
-                Expo Go on Android auto-detects your PC LAN IP; override here if needed.
-              </Text>
-            </View>
-          )}
         </View>
 
-        <View style={styles.card}>
-          {/* 1P Solo Mode vs AI Bots */}
-          <Text style={styles.label}>PLAY SOLO (1P vs AI BOTS)</Text>
-          <View style={styles.chipRow}>
-            {([4, 6] as const).map((sz) => (
-              <Pressable
-                key={sz}
-                style={[styles.modeChip, soloSize === sz && styles.modeChipActive]}
-                onPress={() => setSoloSize(sz)}
-              >
-                <Text
-                  style={[styles.modeChipText, soloSize === sz && { color: COLORS.amber }]}
-                >
-                  {sz}-Agent
-                </Text>
-              </Pressable>
-            ))}
-            {(['CASUAL', 'SHARP'] as const).map((diff) => (
-              <Pressable
-                key={diff}
-                style={[styles.modeChip, soloDifficulty === diff && styles.modeChipActive]}
-                onPress={() => setSoloDifficulty(diff)}
-              >
-                <Text
-                  style={[
-                    styles.modeChipText,
-                    soloDifficulty === diff && { color: COLORS.amber },
-                  ]}
-                >
-                  {diff === 'CASUAL' ? 'Casual' : 'Sharp'}
-                </Text>
-              </Pressable>
-            ))}
+        {showServerConfig && (
+          <View style={styles.panel}>
+            <Text style={styles.fieldLabel}>SERVER ENDPOINT (LAN / WI-FI)</Text>
+            <TextInput
+              style={styles.monoInput}
+              placeholder="http://192.168.1.x:3001"
+              placeholderTextColor={COLORS.textDim}
+              autoCapitalize="none"
+              autoCorrect={false}
+              value={serverUrl}
+              onChangeText={setServerUrl}
+            />
           </View>
-          <Pressable
-            disabled={loading}
-            style={[styles.soloBtn, loading && styles.disabled]}
-            onPress={handlePlaySolo}
-          >
-            {loading ? (
-              <ActivityIndicator color="#060A13" />
-            ) : (
-              <Text style={styles.soloBtnText}>
-                ▶ Play Solo (1P + {soloSize - 1} AI Bots)
+        )}
+
+        {/* Squad Size & AI Difficulty Selector */}
+        <View style={styles.configRow}>
+          {([4, 6] as const).map((sz) => (
+            <Pressable
+              key={sz}
+              style={[styles.cfgChip, soloSize === sz && styles.cfgChipActive]}
+              onPress={() => setSoloSize(sz)}
+            >
+              <Text style={[styles.cfgText, soloSize === sz && { color: COLORS.amber }]}>
+                {sz}-AGENT
               </Text>
-            )}
-          </Pressable>
+            </Pressable>
+          ))}
+          {(['CASUAL', 'SHARP'] as const).map((diff) => (
+            <Pressable
+              key={diff}
+              style={[styles.cfgChip, soloDifficulty === diff && styles.cfgChipActive]}
+              onPress={() => setSoloDifficulty(diff)}
+            >
+              <Text style={[styles.cfgText, soloDifficulty === diff && { color: COLORS.amber }]}>
+                {diff}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
 
-          <View style={styles.orRow}>
-            <View style={styles.orLine} />
-            <Text style={styles.orText}>ONLINE MATCHMAKING</Text>
-            <View style={styles.orLine} />
-          </View>
-
+        {/* Stacked Console-Style Primary / Secondary Menu Triggers */}
+        <View style={styles.menuStack}>
           <Pressable
             disabled={loading}
-            style={[styles.quickPlayBtn, loading && styles.disabled]}
+            style={[styles.menuPrimary, loading && styles.disabled]}
             onPress={handleQuickPlay}
           >
             {loading ? (
-              <ActivityIndicator color="#060A13" />
+              <ActivityIndicator color={COLORS.text} />
             ) : (
-              <Text style={styles.quickPlayBtnText}>
-                ⚡ Quick Play Public ({soloSize}-Agent · Auto-Fill AI)
-              </Text>
+              <>
+                <IconRadar size={18} color={COLORS.text} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.menuPrimaryTitle}>PLAY ONLINE</Text>
+                  <Text style={styles.menuSub}>PUBLIC MATCHMAKING · AUTO-FILL AI</Text>
+                </View>
+                <Text style={styles.menuArrow}>01</Text>
+              </>
             )}
           </Pressable>
 
           <Pressable
             disabled={loading}
-            style={styles.browseBtn}
-            onPress={handleOpenPublicLobbies}
+            style={[styles.menuItem, { borderLeftColor: COLORS.amber }]}
+            onPress={handlePlaySolo}
           >
-            <Text style={styles.browseBtnText}>
-              {showPublicLobbies ? '▾ Hide Public Lobbies' : '🌐 Browse Public Lobbies'}
-            </Text>
+            <IconBot size={17} color={COLORS.amber} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.menuTitle}>SOLO MISSION</Text>
+              <Text style={styles.menuSub}>1P VS {soloSize - 1} TACTICAL AI OPERATIVES</Text>
+            </View>
+            <Text style={styles.menuArrow}>02</Text>
+          </Pressable>
+
+          <Pressable
+            disabled={loading}
+            style={[styles.menuItem, { borderLeftColor: COLORS.emerald }]}
+            onPress={handleCreate}
+          >
+            <IconUsers size={17} color={COLORS.emerald} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.menuTitle}>CREATE PRIVATE ROOM</Text>
+              <Text style={styles.menuSub}>2P / 3P / 4P+ · CUSTOM MAP & WILDCARDS</Text>
+            </View>
+            <Text style={styles.menuArrow}>03</Text>
+          </Pressable>
+
+          <Pressable
+            style={[styles.menuItem, { borderLeftColor: COLORS.textMuted }]}
+            onPress={() => setShowJoinBox((v) => !v)}
+          >
+            <IconKey size={17} color={COLORS.textMuted} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.menuTitle}>JOIN VIA ROOM CODE</Text>
+              <Text style={styles.menuSub}>6-CHARACTER ACCESS KEY</Text>
+            </View>
+            <Text style={styles.menuArrow}>04</Text>
+          </Pressable>
+
+          {showJoinBox && (
+            <View style={styles.joinDrawer}>
+              <TextInput
+                style={[styles.monoInput, { flex: 1, letterSpacing: 4, textAlign: 'center' }]}
+                placeholder="ABCDEF"
+                placeholderTextColor={COLORS.textDim}
+                autoCapitalize="characters"
+                maxLength={6}
+                value={roomCode}
+                onChangeText={(t) => setRoomCode(t.toUpperCase())}
+              />
+              <Pressable
+                disabled={loading || roomCode.trim().length < 6}
+                style={[
+                  styles.joinGoBtn,
+                  (loading || roomCode.trim().length < 6) && styles.disabled,
+                ]}
+                onPress={handleJoin}
+              >
+                <Text style={styles.joinGoText}>ENTER</Text>
+              </Pressable>
+            </View>
+          )}
+
+          <Pressable
+            style={[styles.menuItem, { borderLeftColor: COLORS.textMuted }]}
+            onPress={async () => {
+              setShowPublicLobbies((v) => !v);
+              await fetchPublicRooms();
+            }}
+          >
+            <IconEye size={17} color={COLORS.emerald} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.menuTitle}>PUBLIC LOBBY BROWSER</Text>
+              <Text style={styles.menuSub}>INSPECT OPEN OPERATIONS</Text>
+            </View>
+            <Text style={styles.menuArrow}>05</Text>
           </Pressable>
 
           {showPublicLobbies && (
-            <View style={styles.publicList}>
-              <View style={styles.publicListHeader}>
-                <Text style={styles.publicListTitle}>
-                  Open Rooms ({publicRooms.length})
-                </Text>
+            <View style={styles.panel}>
+              <View style={styles.panelHead}>
+                <Text style={styles.fieldLabel}>OPEN ROOMS ({publicRooms.length})</Text>
                 <Pressable onPress={() => void fetchPublicRooms()}>
-                  <Text style={styles.refreshText}>↻ Refresh</Text>
+                  <Text style={styles.refreshLink}>REFRESH</Text>
                 </Pressable>
               </View>
               {publicRooms.length === 0 ? (
-                <Text style={styles.hint}>
-                  No open public lobbies yet. Tap Quick Play to start one!
-                </Text>
+                <Text style={styles.menuSub}>No open public lobbies. Start one via PLAY ONLINE.</Text>
               ) : (
                 publicRooms.map((r) => (
                   <View key={r.roomCode} style={styles.publicRow}>
                     <View style={{ flex: 1 }}>
                       <Text style={styles.publicCode}>
-                        {r.roomCode} · {r.players.length}/{r.targetPlayers}
+                        {r.roomCode} // {r.players.length}/{r.targetPlayers}
                       </Text>
-                      <Text style={styles.publicMeta}>
+                      <Text style={styles.menuSub}>
                         {r.botDifficulty}
-                        {r.autoFillBots ? ' · Auto-Fill AI' : ''}
                         {r.matchmakingCountdownSec !== null
-                          ? ` · Starts in ${r.matchmakingCountdownSec}s`
+                          ? ` · T-${r.matchmakingCountdownSec}S`
                           : ''}
                       </Text>
                     </View>
                     <Pressable
-                      style={styles.joinPillBtn}
+                      style={styles.joinGoBtn}
                       onPress={() => void handleJoinPublic(r.roomCode)}
                     >
-                      <Text style={styles.joinPillText}>JOIN</Text>
+                      <Text style={styles.joinGoText}>JOIN</Text>
                     </Pressable>
                   </View>
                 ))
@@ -343,43 +331,30 @@ export default function HomeScreen() {
             </View>
           )}
 
-          <View style={styles.orRow}>
-            <View style={styles.orLine} />
-            <Text style={styles.orText}>PRIVATE ROOM (2P / 3P / 4P+)</Text>
-            <View style={styles.orLine} />
-          </View>
-
           <Pressable
-            disabled={loading}
-            style={[styles.primaryBtn, loading && styles.disabled]}
-            onPress={handleCreate}
+            style={[styles.menuItem, { borderLeftColor: COLORS.amber }]}
+            onPress={() => setShowDailyCase(true)}
           >
-            {loading ? (
-              <ActivityIndicator color="#060A13" />
-            ) : (
-              <Text style={styles.primaryBtnText}>Create Room (2P / 3P / 4P+)</Text>
-            )}
+            <IconShield size={17} color={COLORS.amber} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.menuTitle}>DAILY 60S CASE</Text>
+              <Text style={styles.menuSub}>SOLO DEDUCTION · STREAK: {dailyStreak}</Text>
+            </View>
+            <Text style={styles.menuArrow}>06</Text>
           </Pressable>
+        </View>
 
-          <TextInput
-            style={[styles.input, styles.codeInput]}
-            placeholder="6-CHAR CODE"
-            placeholderTextColor={COLORS.textDim}
-            autoCapitalize="characters"
-            maxLength={6}
-            value={roomCode}
-            onChangeText={(t) => setRoomCode(t.toUpperCase())}
-          />
-
-          <Pressable
-            disabled={loading || roomCode.trim().length < 6}
-            style={[
-              styles.secondaryBtn,
-              (loading || roomCode.trim().length < 6) && styles.disabled,
-            ]}
-            onPress={handleJoin}
-          >
-            <Text style={styles.secondaryBtnText}>Join via Code</Text>
+        {/* Bottom Dossier Links */}
+        <View style={styles.footerRow}>
+          <Pressable style={styles.footerBtn} onPress={() => router.push('/profile')}>
+            <IconSettings size={14} color={COLORS.text} />
+            <Text style={styles.footerBtnText}>
+              AGENT DOSSIER{colorblindMode ? ' [CB]' : ''}
+            </Text>
+          </Pressable>
+          <Pressable style={styles.footerBtn} onPress={() => setShowHowToPlay(true)}>
+            <IconEye size={14} color={COLORS.textMuted} />
+            <Text style={styles.footerBtnText}>FIELD MANUAL</Text>
           </Pressable>
         </View>
 
@@ -402,172 +377,164 @@ export default function HomeScreen() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: COLORS.bg },
-  container: { padding: 18, gap: 12, justifyContent: 'center', flexGrow: 1 },
-  hero: { alignItems: 'center', gap: 6, marginBottom: 2 },
-  badge: {
-    color: COLORS.cyan,
-    backgroundColor: COLORS.cyanBg,
-    borderWidth: 1,
-    borderColor: 'rgba(34,211,238,0.4)',
-    paddingHorizontal: 12,
-    paddingVertical: 4,
-    borderRadius: 99,
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 1.5,
-  },
-  title: { color: COLORS.text, fontSize: 38, fontWeight: '900', letterSpacing: 4 },
-  tagline: { color: COLORS.textMuted, fontSize: 12.5, textAlign: 'center' },
-  utilityRow: { flexDirection: 'row', gap: 10 },
-  utilityBtn: {
-    flex: 1,
-    backgroundColor: COLORS.glass,
+  container: { padding: 14, gap: 10, paddingBottom: 28 },
+  heroFrame: {
     borderWidth: 1,
     borderColor: COLORS.glassBorder,
-    borderRadius: 10,
-    paddingVertical: 9,
-    alignItems: 'center',
+    borderTopWidth: 2,
+    borderTopColor: COLORS.crimson,
+    borderRadius: 3,
+    overflow: 'hidden',
+    position: 'relative',
+    backgroundColor: COLORS.bg,
   },
-  utilityText: { color: COLORS.cyan, fontSize: 12, fontWeight: '800' },
-  dailyCard: {
-    backgroundColor: COLORS.amberBg,
-    borderWidth: 1.2,
-    borderColor: COLORS.amber,
-    borderRadius: 14,
-    padding: 13,
-    gap: 3,
+  heroOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    padding: 14,
+    justifyContent: 'space-between',
+    backgroundColor: 'rgba(10,11,13,0.32)',
   },
-  dailyHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  dailyKicker: { color: COLORS.amber, fontSize: 9.5, fontWeight: '800', letterSpacing: 1.2 },
-  dailyStreak: { color: COLORS.text, fontSize: 11, fontWeight: '800' },
-  dailyTitle: { color: COLORS.text, fontSize: 15, fontWeight: '900' },
-  dailySub: { color: COLORS.textMuted, fontSize: 11.5 },
+  stampRow: { flexDirection: 'row', justifyContent: 'space-between' },
+  sectorStamp: { color: COLORS.amber, fontSize: 9.5, fontFamily: FONTS.mono, letterSpacing: 1.5, fontWeight: '700' },
+  verStamp: { color: COLORS.textMuted, fontSize: 9.5, fontFamily: FONTS.mono, letterSpacing: 1 },
+  title: {
+    color: COLORS.text,
+    fontSize: 44,
+    fontFamily: FONTS.display,
+    fontWeight: '800',
+    letterSpacing: 5,
+    lineHeight: 46,
+  },
+  tagline: { color: COLORS.textMuted, fontSize: 9.5, fontFamily: FONTS.mono, letterSpacing: 1.2 },
   errorBox: {
     backgroundColor: COLORS.crimsonBg,
-    borderWidth: 1,
-    borderColor: COLORS.crimson,
-    borderRadius: 12,
-    padding: 10,
+    borderLeftWidth: 3,
+    borderLeftColor: COLORS.crimson,
+    borderRadius: 2,
+    padding: 9,
   },
-  errorText: { color: COLORS.crimson, fontSize: 12, fontWeight: '700' },
-  card: {
+  errorText: { color: COLORS.crimson, fontSize: 11, fontFamily: FONTS.mono, fontWeight: '700' },
+  callsignBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
     backgroundColor: COLORS.glass,
     borderWidth: 1,
     borderColor: COLORS.glassBorder,
-    borderRadius: 16,
-    padding: 14,
-    gap: 10,
-  },
-  label: { color: COLORS.textMuted, fontSize: 11, fontWeight: '800', letterSpacing: 1 },
-  input: {
-    backgroundColor: 'rgba(6,10,19,0.92)',
-    borderWidth: 1,
-    borderColor: COLORS.glassBorder,
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-    color: COLORS.text,
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  codeInput: { textAlign: 'center', letterSpacing: 5, fontSize: 18, fontWeight: '900' },
-  serverToggle: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: 2,
+    borderRadius: 3,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     gap: 8,
   },
-  serverToggleText: { color: COLORS.cyan, fontSize: 12, fontWeight: '700' },
-  serverPreview: { color: COLORS.textDim, fontSize: 10.5, flexShrink: 1 },
-  serverBox: { gap: 6 },
-  hint: { color: COLORS.textDim, fontSize: 11, lineHeight: 15 },
-  primaryBtn: {
-    backgroundColor: COLORS.cyan,
-    borderRadius: 12,
-    paddingVertical: 13,
-    alignItems: 'center',
-  },
-  primaryBtnText: { color: '#060A13', fontWeight: '900', fontSize: 15 },
-  chipRow: { flexDirection: 'row', gap: 6 },
-  modeChip: {
+  fieldLabel: { color: COLORS.textMuted, fontSize: 9.5, fontFamily: FONTS.mono, fontWeight: '700', letterSpacing: 1.2 },
+  callsignInput: {
     flex: 1,
-    paddingVertical: 7,
-    borderRadius: 8,
+    color: COLORS.text,
+    fontSize: 13,
+    fontFamily: FONTS.mono,
+    fontWeight: '700',
+    paddingVertical: 4,
+  },
+  serverChip: {
     borderWidth: 1,
     borderColor: COLORS.glassBorder,
-    backgroundColor: 'rgba(11,18,32,0.9)',
-    alignItems: 'center',
+    padding: 6,
+    borderRadius: 2,
+    backgroundColor: COLORS.bgElevated,
   },
-  modeChipActive: { borderColor: COLORS.amber, backgroundColor: COLORS.amberBg },
-  modeChipText: { color: COLORS.textMuted, fontSize: 11, fontWeight: '800' },
-  soloBtn: {
-    backgroundColor: COLORS.amber,
-    borderRadius: 12,
-    paddingVertical: 13,
-    alignItems: 'center',
-  },
-  soloBtnText: { color: '#060A13', fontWeight: '900', fontSize: 14 },
-  quickPlayBtn: {
-    backgroundColor: COLORS.emerald,
-    borderRadius: 12,
-    paddingVertical: 13,
-    alignItems: 'center',
-  },
-  quickPlayBtnText: { color: '#060A13', fontWeight: '900', fontSize: 14 },
-  browseBtn: {
-    backgroundColor: COLORS.cyanBg,
-    borderWidth: 1,
-    borderColor: COLORS.cyan,
-    borderRadius: 10,
-    paddingVertical: 9,
-    alignItems: 'center',
-  },
-  browseBtnText: { color: COLORS.cyan, fontWeight: '800', fontSize: 12.5 },
-  publicList: {
-    backgroundColor: 'rgba(6,10,19,0.75)',
+  panel: {
+    backgroundColor: COLORS.glass,
     borderWidth: 1,
     borderColor: COLORS.glassBorder,
-    borderRadius: 12,
+    borderRadius: 3,
     padding: 10,
     gap: 8,
   },
-  publicListHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
+  panelHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  refreshLink: { color: COLORS.emerald, fontSize: 10, fontFamily: FONTS.mono, fontWeight: '700' },
+  monoInput: {
+    backgroundColor: COLORS.bg,
+    borderWidth: 1,
+    borderColor: COLORS.glassBorder,
+    borderRadius: 2,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    color: COLORS.text,
+    fontFamily: FONTS.mono,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  configRow: { flexDirection: 'row', gap: 6 },
+  cfgChip: {
+    flex: 1,
+    borderWidth: 1,
+    borderColor: COLORS.glassBorder,
+    backgroundColor: COLORS.glass,
+    borderRadius: 2,
+    paddingVertical: 7,
     alignItems: 'center',
   },
-  publicListTitle: { color: COLORS.text, fontSize: 11.5, fontWeight: '800' },
-  refreshText: { color: COLORS.cyan, fontSize: 11, fontWeight: '800' },
+  cfgChipActive: { borderColor: COLORS.amber, backgroundColor: COLORS.amberBg },
+  cfgText: { color: COLORS.textMuted, fontSize: 10, fontFamily: FONTS.mono, fontWeight: '700', letterSpacing: 0.8 },
+  menuStack: { gap: 7 },
+  menuPrimary: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: COLORS.crimson,
+    borderRadius: 3,
+    paddingVertical: 14,
+    paddingHorizontal: 14,
+  },
+  menuPrimaryTitle: { color: COLORS.text, fontSize: 17, fontFamily: FONTS.display, fontWeight: '800', letterSpacing: 2 },
+  menuItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: COLORS.glass,
+    borderWidth: 1,
+    borderColor: COLORS.glassBorder,
+    borderLeftWidth: 3,
+    borderRadius: 2,
+    paddingVertical: 11,
+    paddingHorizontal: 13,
+  },
+  menuTitle: { color: COLORS.text, fontSize: 15, fontFamily: FONTS.display, fontWeight: '700', letterSpacing: 1.5 },
+  menuSub: { color: COLORS.textMuted, fontSize: 9.5, fontFamily: FONTS.mono, letterSpacing: 0.6 },
+  menuArrow: { color: COLORS.textDim, fontSize: 11, fontFamily: FONTS.mono, fontWeight: '700' },
+  joinDrawer: { flexDirection: 'row', gap: 8, alignItems: 'center' },
+  joinGoBtn: {
+    backgroundColor: COLORS.emerald,
+    borderRadius: 2,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+  },
+  joinGoText: { color: '#0A0B0D', fontFamily: FONTS.mono, fontWeight: '800', fontSize: 11 },
   publicRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
     borderTopWidth: 1,
-    borderTopColor: 'rgba(148,163,184,0.12)',
+    borderTopColor: COLORS.glassBorder,
     paddingTop: 7,
     gap: 8,
   },
-  publicCode: { color: COLORS.text, fontSize: 12.5, fontWeight: '900' },
-  publicMeta: { color: COLORS.textMuted, fontSize: 10.5 },
-  joinPillBtn: {
-    backgroundColor: COLORS.emerald,
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-  },
-  joinPillText: { color: '#060A13', fontSize: 11, fontWeight: '900' },
-  secondaryBtn: {
-    backgroundColor: COLORS.emeraldBg,
-    borderWidth: 1,
-    borderColor: COLORS.emerald,
-    borderRadius: 12,
-    paddingVertical: 12,
+  publicCode: { color: COLORS.text, fontFamily: FONTS.mono, fontSize: 12, fontWeight: '700' },
+  footerRow: { flexDirection: 'row', gap: 8, marginTop: 2 },
+  footerBtn: {
+    flex: 1,
+    flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    borderWidth: 1,
+    borderColor: COLORS.glassBorder,
+    backgroundColor: COLORS.glass,
+    borderRadius: 2,
+    paddingVertical: 10,
   },
-  secondaryBtnText: { color: COLORS.emerald, fontWeight: '800', fontSize: 14 },
-  orRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  orLine: { flex: 1, height: 1, backgroundColor: COLORS.glassBorder },
-  orText: { color: COLORS.textDim, fontSize: 10, fontWeight: '800', letterSpacing: 1 },
+  footerBtnText: { color: COLORS.text, fontFamily: FONTS.mono, fontSize: 10.5, fontWeight: '700', letterSpacing: 0.8 },
   disabled: { opacity: 0.45 },
 });

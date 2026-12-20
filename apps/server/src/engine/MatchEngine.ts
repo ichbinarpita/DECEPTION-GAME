@@ -20,6 +20,7 @@ import {
   type ClueLink,
   type ClueReaction,
   type DataShard3D,
+  type DialogueMood,
   type GroundTruthEvent,
   type GroundTruthEventType,
   type MapId,
@@ -1744,7 +1745,9 @@ export class MatchEngine {
   public sendChatMessage(
     playerId: string,
     text: string,
-    clientActionId: string
+    clientActionId: string,
+    mood?: DialogueMood,
+    targetPlayerId?: string
   ): EngineCommandResult {
     if (this.checkAndMarkActionId(clientActionId)) {
       return { ok: true, duplicate: true, events: [] };
@@ -1756,6 +1759,7 @@ export class MatchEngine {
     if (!player) return this.fail('UNKNOWN_PLAYER', 'Player not found');
     if (player.isContained) return this.fail('CONTAINED', 'Contained players cannot chat');
 
+    const safeMood: DialogueMood = mood ?? 'CALM';
     this.state.chatLog.push({
       round: this.state.round,
       senderId: playerId,
@@ -1767,7 +1771,11 @@ export class MatchEngine {
     return {
       ok: true,
       events: [
-        this.makeDomainEvent('CHAT_MESSAGE', text, { senderId: playerId }),
+        this.makeDomainEvent('CHAT_MESSAGE', text, {
+          senderId: playerId,
+          mood: safeMood,
+          ...(targetPlayerId ? { targetPlayerId } : {}),
+        }),
       ],
     };
   }

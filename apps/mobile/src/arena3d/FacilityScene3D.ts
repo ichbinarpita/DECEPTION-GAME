@@ -29,6 +29,12 @@ import {
   type VisorTintId,
 } from '@deception/shared';
 import { createProceduralTextures, type ProceduralTexturePack } from './proceduralTextures';
+import {
+  attachHeadgear3D,
+  createArticulatedAgentRig,
+  updateArticulatedRig,
+  type ArticulatedAgentRig,
+} from './CharacterRig3D';
 
 export interface ProjectedNameplate {
   playerId: string;
@@ -57,24 +63,7 @@ const ROOM_ATMOSPHERE_COLOR: Record<RoomId, string> = {
   HUB: '#60A5FA',      // Steel-blue
 };
 
-interface AgentRig {
-  root: THREE.Group;
-  bodyGroup: THREE.Group;
-  leftLeg: THREE.Mesh;
-  rightLeg: THREE.Mesh;
-  torsoMat: THREE.MeshStandardMaterial;
-  visorMat: THREE.MeshStandardMaterial;
-  headgearGroup: THREE.Group;
-  currentHeadgear: CosmeticHeadgearId;
-  displayName: string;
-  colorHex: string;
-  targetX: number;
-  targetZ: number;
-  targetYaw: number;
-  moving: boolean;
-  walkPhase: number;
-  isContained: boolean;
-}
+type AgentRig = ArticulatedAgentRig;
 
 interface PooledParticle {
   mesh: THREE.Mesh;
@@ -106,193 +95,6 @@ interface TerminalVisual {
   beacon: THREE.Mesh;
   ring: THREE.Mesh;
   baseColor: string;
-}
-
-function attachHeadgear(group: THREE.Group, headgear: CosmeticHeadgearId, accentHex: string): void {
-  while (group.children.length > 0) {
-    const child = group.children.pop()!;
-    if (child instanceof THREE.Mesh) {
-      child.geometry.dispose();
-      const mats = Array.isArray(child.material) ? child.material : [child.material];
-      for (const m of mats) m.dispose();
-    }
-  }
-  if (headgear === 'NONE') return;
-
-  if (headgear === 'FEDORA') {
-    const brim = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.62, 0.62, 0.06, 16),
-      new THREE.MeshStandardMaterial({ color: '#1E293B', roughness: 0.7 })
-    );
-    brim.position.y = 1.62;
-    const crown = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.32, 0.38, 0.32, 16),
-      new THREE.MeshStandardMaterial({ color: '#0F172A', roughness: 0.65 })
-    );
-    crown.position.y = 1.79;
-    const band = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.37, 0.38, 0.07, 16),
-      new THREE.MeshStandardMaterial({ color: '#F59E0B', emissive: '#D97706', emissiveIntensity: 0.4 })
-    );
-    band.position.y = 1.68;
-    group.add(brim, crown, band);
-  } else if (headgear === 'HEADSET') {
-    const band = new THREE.Mesh(
-      new THREE.TorusGeometry(0.45, 0.045, 8, 16, Math.PI),
-      new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.8 })
-    );
-    band.position.y = 1.25;
-    const earL = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.14, 0.14, 0.09, 10),
-      new THREE.MeshStandardMaterial({ color: '#22D3EE', emissive: '#22D3EE', emissiveIntensity: 0.75 })
-    );
-    earL.rotation.z = Math.PI / 2;
-    earL.position.set(-0.46, 1.24, 0.04);
-    const earR = earL.clone();
-    earR.position.x = 0.46;
-    const mic = new THREE.Mesh(
-      new THREE.BoxGeometry(0.05, 0.05, 0.32),
-      new THREE.MeshStandardMaterial({ color: '#22D3EE', emissive: '#22D3EE', emissiveIntensity: 0.8 })
-    );
-    mic.position.set(0.38, 1.04, 0.32);
-    group.add(band, earL, earR, mic);
-  } else if (headgear === 'CROWN') {
-    const goldMat = new THREE.MeshStandardMaterial({
-      color: '#FACC15',
-      emissive: '#CA8A04',
-      emissiveIntensity: 0.55,
-      metalness: 0.9,
-      roughness: 0.18,
-    });
-    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.34, 0.18, 8), goldMat);
-    base.position.y = 1.66;
-    group.add(base);
-    for (let i = 0; i < 4; i++) {
-      const a = (i / 4) * Math.PI * 2;
-      const spike = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.24, 6), goldMat);
-      spike.position.set(Math.cos(a) * 0.28, 1.84, Math.sin(a) * 0.28);
-      group.add(spike);
-    }
-  } else if (headgear === 'HORNS') {
-    const hornMat = new THREE.MeshStandardMaterial({
-      color: '#F43F5E',
-      emissive: '#F43F5E',
-      emissiveIntensity: 0.8,
-      metalness: 0.5,
-    });
-    const hL = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.42, 8), hornMat);
-    hL.position.set(-0.26, 1.72, 0.02);
-    hL.rotation.z = 0.35;
-    const hR = hL.clone();
-    hR.position.x = 0.26;
-    hR.rotation.z = -0.35;
-    group.add(hL, hR);
-  } else if (headgear === 'HOLO_CAPE') {
-    const cape = new THREE.Mesh(
-      new THREE.BoxGeometry(0.86, 0.95, 0.08),
-      new THREE.MeshBasicMaterial({
-        color: accentHex,
-        transparent: true,
-        opacity: 0.42,
-        side: THREE.DoubleSide,
-      })
-    );
-    cape.position.set(0, 0.84, -0.58);
-    cape.rotation.x = 0.24;
-    group.add(cape);
-  }
-}
-
-function createAgentRig(
-  colorHex: string,
-  displayName: string,
-  headgear: CosmeticHeadgearId = 'NONE',
-  visorTint: VisorTintId = 'CYAN'
-): AgentRig {
-  const root = new THREE.Group();
-  const bodyGroup = new THREE.Group();
-  root.add(bodyGroup);
-
-  const torsoMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(colorHex),
-    roughness: 0.35,
-    metalness: 0.15,
-    emissive: new THREE.Color(colorHex),
-    emissiveIntensity: 0.12,
-  });
-
-  const tintHex = VISOR_TINT_COLORS[visorTint] ?? '#22D3EE';
-  const visorMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(tintHex),
-    roughness: 0.08,
-    metalness: 0.85,
-    emissive: new THREE.Color(tintHex),
-    emissiveIntensity: 0.55,
-  });
-
-  const headgearGroup = new THREE.Group();
-  bodyGroup.add(headgearGroup);
-  attachHeadgear(headgearGroup, headgear, colorHex);
-
-  const packMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(colorHex).multiplyScalar(0.75),
-    roughness: 0.45,
-    metalness: 0.2,
-  });
-
-  // Rounded capsule torso (Among-Us-style sci-fi bean)
-  const torso = new THREE.Mesh(
-    new THREE.CapsuleGeometry(0.42, 0.56, 8, 16),
-    torsoMat
-  );
-  torso.position.y = 0.96;
-  bodyGroup.add(torso);
-
-  // Glossy wide 3D cyan glass visor on front (+Z)
-  const visor = new THREE.Mesh(
-    new THREE.SphereGeometry(0.28, 14, 10),
-    visorMat
-  );
-  visor.scale.set(1.22, 0.62, 0.55);
-  visor.position.set(0, 1.12, 0.34);
-  bodyGroup.add(visor);
-
-  // Oxygen / sensor backpack on back (-Z)
-  const pack = new THREE.Mesh(
-    new THREE.BoxGeometry(0.46, 0.56, 0.26),
-    packMat
-  );
-  pack.position.set(0, 0.98, -0.4);
-  bodyGroup.add(pack);
-
-  // Articulated capsule legs
-  const legGeo = new THREE.CapsuleGeometry(0.145, 0.24, 6, 10);
-  const leftLeg = new THREE.Mesh(legGeo, torsoMat);
-  leftLeg.position.set(-0.18, 0.28, 0);
-  root.add(leftLeg);
-
-  const rightLeg = new THREE.Mesh(legGeo, torsoMat);
-  rightLeg.position.set(0.18, 0.28, 0);
-  root.add(rightLeg);
-
-  return {
-    root,
-    bodyGroup,
-    leftLeg,
-    rightLeg,
-    torsoMat,
-    visorMat,
-    headgearGroup,
-    currentHeadgear: headgear,
-    displayName,
-    colorHex,
-    targetX: 0,
-    targetZ: 0,
-    targetYaw: 0,
-    moving: false,
-    walkPhase: 0,
-    isContained: false,
-  };
 }
 
 function addFloorSlab(
@@ -454,13 +256,21 @@ export class FacilityScene3D {
     this.camera.position.set(this.localX, 7.6, this.localZ + 9.2);
     this.camera.lookAt(this.localX, 0.9, this.localZ);
 
-    // Sci-fi moody lighting + player torch + visor flashlight cone + emergency strobe + cutscene spotlight
-    this.ambientLight = new THREE.AmbientLight(isCryo ? '#BAE6FD' : '#94A3B8', isCryo ? 0.95 : 0.8);
+    // 3-Point Cinematic Key + Fill + Rim Lighting + Torch + Strobe + Cutscene Spotlight
+    this.ambientLight = new THREE.AmbientLight(isCryo ? '#BAE6FD' : '#94A3B8', isCryo ? 0.85 : 0.65);
     this.scene.add(this.ambientLight);
 
-    const dirLight = new THREE.DirectionalLight(isCryo ? '#E0F2FE' : '#E2E8F0', 1.2);
-    dirLight.position.set(16, 28, 18);
-    this.scene.add(dirLight);
+    const keyLight = new THREE.DirectionalLight(isCryo ? '#E0F2FE' : '#F8EBD7', 1.35);
+    keyLight.position.set(16, 28, 18);
+    this.scene.add(keyLight);
+
+    const rimLight = new THREE.DirectionalLight(isCryo ? '#38BDF8' : '#E63946', 0.55);
+    rimLight.position.set(-18, 14, -18);
+    this.scene.add(rimLight);
+
+    const fillLight = new THREE.DirectionalLight('#2EC4B6', 0.35);
+    fillLight.position.set(12, 8, -14);
+    this.scene.add(fillLight);
 
     this.followLight = new THREE.PointLight(isCryo ? '#67E8F9' : '#22D3EE', 15, 20, 1.3);
     this.followLight.position.set(this.localX, 4.2, this.localZ);
@@ -510,8 +320,13 @@ export class FacilityScene3D {
     this.buildEnvironment();
     this.buildParticlePools();
 
-    // Spawn local player Among-Us-style rig with equipped 3D cosmetics
-    const localRig = createAgentRig(localColor, localDisplayName, localHeadgear, localVisorTint);
+    // Spawn local player articulated sci-fi operative rig with equipped 3D cosmetics
+    const localRig = createArticulatedAgentRig(
+      localColor,
+      localDisplayName,
+      localHeadgear,
+      localVisorTint
+    );
     localRig.targetX = this.localX;
     localRig.targetZ = this.localZ;
     localRig.root.position.set(this.localX, 0, this.localZ);
@@ -724,11 +539,28 @@ export class FacilityScene3D {
           side: THREE.DoubleSide,
           transparent: true,
           opacity: 0.45,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
         })
       );
       ring.rotation.x = -Math.PI / 2;
       ring.position.set(t.x, 0.04, t.z);
       env.add(ring);
+
+      // Lightweight additive glow halo disc around each terminal
+      const halo = new THREE.Mesh(
+        new THREE.CircleGeometry(1.65, 18),
+        new THREE.MeshBasicMaterial({
+          color: new THREE.Color(t.color),
+          transparent: true,
+          opacity: 0.14,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      halo.rotation.x = -Math.PI / 2;
+      halo.position.set(t.x, 0.02, t.z);
+      env.add(halo);
 
       this.terminals.push({
         missionId: t.missionId,
@@ -1119,17 +951,17 @@ export class FacilityScene3D {
       const hg = p.headgear ?? 'NONE';
       const vt = p.visorTint ?? 'CYAN';
       if (!rig) {
-        rig = createAgentRig(p.avatarColor, p.displayName, hg, vt);
+        rig = createArticulatedAgentRig(p.avatarColor, p.displayName, hg, vt);
         rig.root.position.set(p.x, 0, p.z);
         this.agents.set(p.playerId, rig);
         this.scene.add(rig.root);
       } else if (rig.currentHeadgear !== hg) {
         rig.currentHeadgear = hg;
-        attachHeadgear(rig.headgearGroup, hg, p.avatarColor);
+        attachHeadgear3D(rig.headgearGroup, hg, p.avatarColor);
       }
-      const tintHex = VISOR_TINT_COLORS[vt] ?? '#22D3EE';
-      rig.visorMat.color.set(tintHex);
-      rig.visorMat.emissive.set(tintHex);
+      rig.currentVisorTint = vt;
+      const tintHex = VISOR_TINT_COLORS[vt] ?? '#2EC4B6';
+      rig.visorGlassMat.emissive.set(tintHex);
       rig.displayName = p.displayName;
       rig.colorHex = p.avatarColor;
       rig.targetX = p.x;
@@ -1226,27 +1058,10 @@ export class FacilityScene3D {
         rig.root.rotation.y = rig.targetYaw;
       }
 
-      if (rig.moving) {
-        rig.walkPhase += dt * 11;
-        const swing = Math.sin(rig.walkPhase) * 0.55;
-        rig.leftLeg.rotation.x = swing;
-        rig.rightLeg.rotation.x = -swing;
-        rig.bodyGroup.position.y = Math.abs(Math.sin(rig.walkPhase)) * 0.09;
-        if (rig.root.visible && this.dustCooldown <= 0 && !rig.isContained) {
-          this.spawnDust(rig.root.position.x, rig.root.position.z);
-        }
-      } else {
-        rig.leftLeg.rotation.x *= 0.8;
-        rig.rightLeg.rotation.x *= 0.8;
-        rig.bodyGroup.position.y = Math.sin(this.clockSec * 2.5) * 0.025;
+      if (rig.moving && rig.root.visible && this.dustCooldown <= 0 && !rig.isContained) {
+        this.spawnDust(rig.root.position.x, rig.root.position.z);
       }
-
-      // Holographic transparency when Contained
-      const targetOpacity = rig.isContained ? 0.42 : 1;
-      rig.torsoMat.transparent = rig.isContained;
-      rig.torsoMat.opacity = targetOpacity;
-      rig.visorMat.transparent = rig.isContained;
-      rig.visorMat.opacity = targetOpacity;
+      updateArticulatedRig(rig, dt, this.clockSec);
     }
     if (this.dustCooldown <= 0) this.dustCooldown = 0.14;
 

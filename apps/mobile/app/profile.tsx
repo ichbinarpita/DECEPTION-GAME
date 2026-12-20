@@ -1,13 +1,16 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { COSMETIC_HEADGEAR_IDS, VISOR_TINT_IDS } from '@deception/shared';
+import { AgreementGate } from '../src/components/AgreementGate';
+import { IconShield } from '../src/components/GameIcons';
 import { useMatchStore } from '../src/store/matchStore';
-import { COLORS, ROLE_INFO } from '../src/theme';
+import { COLORS, FONTS, ROLE_INFO } from '../src/theme';
 
 export default function ProfileScreen() {
   const router = useRouter();
+  const [showAgreement, setShowAgreement] = useState(false);
   const {
     user,
     profileSummary,
@@ -190,6 +193,26 @@ export default function ProfileScreen() {
           <Text style={styles.mutedSmall}>
             Muted / Blocked Players this session: {blockedUserIds.length}
           </Text>
+          <Pressable
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 6,
+              borderWidth: 1,
+              borderColor: COLORS.glassBorder,
+              backgroundColor: COLORS.bgElevated,
+              borderRadius: 3,
+              paddingVertical: 9,
+              marginTop: 4,
+            }}
+            onPress={() => setShowAgreement(true)}
+          >
+            <IconShield size={14} color={COLORS.amber} />
+            <Text style={{ color: COLORS.amber, fontFamily: FONTS.mono, fontSize: 11, fontWeight: '700' }}>
+              VIEW USER AGREEMENT & MIC PRIVACY
+            </Text>
+          </Pressable>
         </View>
 
         <View style={styles.card}>
@@ -258,6 +281,22 @@ export default function ProfileScreen() {
           )}
         </View>
       </ScrollView>
+      {showAgreement && (
+        <View
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            backgroundColor: COLORS.bg,
+          }}
+        >
+          <AgreementGate forceOpen onCloseReview={() => setShowAgreement(false)}>
+            <View />
+          </AgreementGate>
+        </View>
+      )}
     </SafeAreaView>
   );
 }
