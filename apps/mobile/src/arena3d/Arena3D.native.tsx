@@ -1,5 +1,5 @@
-import React, { useEffect, useRef } from 'react';
-import { StyleSheet, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import { GLView, type ExpoWebGLRenderingContext } from 'expo-gl';
 import * as THREE from 'three';
 import {
@@ -8,54 +8,81 @@ import {
   type MissionTerminal3D,
   type RoomId,
 } from '@deception/shared';
-import { FacilityScene3D } from './FacilityScene3D';
+import {
+  FacilityScene3D,
+  type NextTaskIndicator,
+  type ProjectedNameplate,
+} from './FacilityScene3D';
+import { NameplateOverlay } from './NameplateOverlay';
+import { playFootstep } from '../utils/feedback';
 
 export interface Arena3DProps {
   localPlayerId: string;
+  localDisplayName?: string;
   localColor: string;
   initialRoom: RoomId;
   localContained: boolean;
+  soundMuted?: boolean;
+  assignedMissionIds?: string[];
   positions: ArenaPlayerPosition[];
   lockedRooms: RoomId[];
   blackoutActive: boolean;
+  driftActive?: boolean;
   moveVector: { dx: number; dz: number };
   onPositionSend: (p: { x: number; z: number; yaw: number; moving: boolean }) => void;
   onNearbyTerminalChange: (terminal: MissionTerminal3D | null) => void;
+  onNextTaskChange?: (nextTask: NextTaskIndicator | null) => void;
 }
 
 /**
  * Native Android/iOS Expo Go wrapper using expo-gl GLView + pure Three.js.
- * Applies a safe pixelStorei guard for Three.js compatibility inside Expo GL.
+ * Uses 3D-to-2D projected RN nameplates (NO CanvasTexture) & safe pixelStorei guard.
  */
 export function Arena3D({
   localPlayerId,
+  localDisplayName = 'You',
   localColor,
   initialRoom,
   localContained,
+  soundMuted = false,
+  assignedMissionIds = [],
   positions,
   lockedRooms,
   blackoutActive,
+  driftActive = false,
   moveVector,
   onPositionSend,
   onNearbyTerminalChange,
+  onNextTaskChange,
 }: Arena3DProps) {
   const sceneRef = useRef<FacilityScene3D | null>(null);
   const rafRef = useRef<number | null>(null);
+  const sizeRef = useRef({ width: 380, height: 360 });
+  const [nameplates, setNameplates] = useState<ProjectedNameplate[]>([]);
+
   const latestPropsRef = useRef({
     moveVector,
     lockedRooms,
     blackoutActive,
+    driftActive,
     localContained,
+    soundMuted,
+    assignedMissionIds,
     onPositionSend,
     onNearbyTerminalChange,
+    onNextTaskChange,
   });
   latestPropsRef.current = {
     moveVector,
     lockedRooms,
     blackoutActive,
+    driftActive,
     localContained,
+    soundMuted,
+    assignedMissionIds,
     onPositionSend,
     onNearbyTerminalChange,
+    onNextTaskChange,
   };
 
   useEffect(() => {
@@ -70,8 +97,17 @@ export function Arena3D({
     };
   }, []);
 
+  const handleLayout = (e: LayoutChangeEvent) => {
+    sizeRef.current = {
+      width: e.nativeEvent.layout.width,
+      height: e.nativeEvent.layout.height,
+    };
+    if (sceneRef.current) {
+      sceneRef.current.resize(sizeRef.current.width, sizeRef.current.height);
+    }
+  };
+
   const handleContextCreate = (gl: ExpoWebGLRenderingContext) => {
-    // Safe pixelStorei guard for Expo GL + Three.js
     const originalPixelStorei = gl.pixelStorei.bind(gl);
     gl.pixelStorei = (pname: number, param: number | boolean) => {
       if (pname === gl.UNPACK_FLIP_Y_WEBGL || pname === gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL) {
@@ -103,12 +139,14 @@ export function Arena3D({
       localPlayerId,
       localColor,
       initialRoom,
-      width / Math.max(1, height)
+      width / Math.max(1, height),
+      localDisplayName
     );
     sceneRef.current = controller;
 
     let lastMs = Date.now();
     let lastSendMs = 0;
+    let lastUiMs = 0;
     let lastTerminalId: string | null = null;
 
     const loop = () => {
@@ -123,16 +161,29 @@ export function Arena3D({
         props.moveVector,
         new Set(props.lockedRooms),
         props.blackoutActive,
-        props.localContained
+        props.localContained,
+        props.assignedMissionIds,
+        props.driftActive
       );
 
       renderer.render(controller.scene, controller.camera);
       gl.endFrameEXP();
 
+      if (result.moving && !props.localContained) {
+        playFootstep(props.soundMuted);
+      }
+
       const tId = result.nearbyTerminal?.missionId ?? null;
       if (tId !== lastTerminalId) {
         lastTerminalId = tId;
         props.onNearbyTerminalChange(result.nearbyTerminal);
+      }
+
+      if (now - lastUiMs >= 60) {
+        lastUiMs = now;
+        const { width: vw, height: vh } = sizeRef.current;
+        setNameplates(controller.getProjectedNameplates(vw, vh));
+        props.onNextTaskChange?.(result.nextTask);
       }
 
       if (now - lastSendMs >= ARENA_PHYSICS.sendIntervalMs) {
@@ -149,8 +200,9 @@ export function Arena3D({
   };
 
   return (
-    <View style={styles.container}>
+    <View style={styles.container} onLayout={handleLayout}>
       <GLView style={styles.gl} onContextCreate={handleContextCreate} />
+      <NameplateOverlay nameplates={nameplates} />
     </View>
   );
 }

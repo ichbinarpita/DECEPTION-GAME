@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import * as THREE from 'three';
 import {
@@ -7,54 +7,80 @@ import {
   type MissionTerminal3D,
   type RoomId,
 } from '@deception/shared';
-import { FacilityScene3D } from './FacilityScene3D';
+import {
+  FacilityScene3D,
+  type NextTaskIndicator,
+  type ProjectedNameplate,
+} from './FacilityScene3D';
+import { NameplateOverlay } from './NameplateOverlay';
+import { playFootstep } from '../utils/feedback';
 
 export interface Arena3DProps {
   localPlayerId: string;
+  localDisplayName?: string;
   localColor: string;
   initialRoom: RoomId;
   localContained: boolean;
+  soundMuted?: boolean;
+  assignedMissionIds?: string[];
   positions: ArenaPlayerPosition[];
   lockedRooms: RoomId[];
   blackoutActive: boolean;
+  driftActive?: boolean;
   moveVector: { dx: number; dz: number };
   onPositionSend: (p: { x: number; z: number; yaw: number; moving: boolean }) => void;
   onNearbyTerminalChange: (terminal: MissionTerminal3D | null) => void;
+  onNextTaskChange?: (nextTask: NextTaskIndicator | null) => void;
 }
 
 /**
  * Web Three.js wrapper rendering directly to an HTML5 WebGL <canvas> with
- * WASD / Arrow key support alongside the on-screen touch VirtualThumbstick.
+ * WASD / Arrow keys, floating RN nameplates, particles, and footstep audio.
  */
 export function Arena3D({
   localPlayerId,
+  localDisplayName = 'You',
   localColor,
   initialRoom,
   localContained,
+  soundMuted = false,
+  assignedMissionIds = [],
   positions,
   lockedRooms,
   blackoutActive,
+  driftActive = false,
   moveVector,
   onPositionSend,
   onNearbyTerminalChange,
+  onNextTaskChange,
 }: Arena3DProps) {
   const hostRef = useRef<HTMLElement | null>(null);
   const sceneRef = useRef<FacilityScene3D | null>(null);
+  const [nameplates, setNameplates] = useState<ProjectedNameplate[]>([]);
+
   const latestPropsRef = useRef({
     moveVector,
     lockedRooms,
     blackoutActive,
+    driftActive,
     localContained,
+    soundMuted,
+    assignedMissionIds,
     onPositionSend,
     onNearbyTerminalChange,
+    onNextTaskChange,
   });
   latestPropsRef.current = {
     moveVector,
     lockedRooms,
     blackoutActive,
+    driftActive,
     localContained,
+    soundMuted,
+    assignedMissionIds,
     onPositionSend,
     onNearbyTerminalChange,
+    onNextTaskChange,
   };
 
   useEffect(() => {
@@ -62,7 +88,7 @@ export function Arena3D({
   }, [positions]);
 
   useEffect(() => {
-    const container = hostRef.current as unknown as HTMLElement | null;
+    const container = hostRef.current;
     if (!container || typeof document === 'undefined') return;
 
     const canvas = document.createElement('canvas');
@@ -82,11 +108,11 @@ export function Arena3D({
       localPlayerId,
       localColor,
       initialRoom,
-      width / Math.max(1, height)
+      width / Math.max(1, height),
+      localDisplayName
     );
     sceneRef.current = controller;
 
-    // Keyboard WASD / Arrow keys
     const keys = new Set<string>();
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -102,6 +128,7 @@ export function Arena3D({
     let rafId = 0;
     let lastMs = performance.now();
     let lastSendMs = 0;
+    let lastUiMs = 0;
     let lastTerminalId: string | null = null;
 
     const loop = (now: number) => {
@@ -129,14 +156,27 @@ export function Arena3D({
         { dx, dz },
         new Set(props.lockedRooms),
         props.blackoutActive,
-        props.localContained
+        props.localContained,
+        props.assignedMissionIds,
+        props.driftActive
       );
       renderer.render(controller.scene, controller.camera);
+
+      if (result.moving && !props.localContained) {
+        playFootstep(props.soundMuted);
+      }
 
       const tId = result.nearbyTerminal?.missionId ?? null;
       if (tId !== lastTerminalId) {
         lastTerminalId = tId;
         props.onNearbyTerminalChange(result.nearbyTerminal);
+      }
+
+      // Throttled floating nameplate & compass updates (~20Hz) for zero React jitter
+      if (now - lastUiMs >= 50) {
+        lastUiMs = now;
+        setNameplates(controller.getProjectedNameplates(w, h));
+        props.onNextTaskChange?.(result.nextTask);
       }
 
       if (now - lastSendMs >= ARENA_PHYSICS.sendIntervalMs) {
@@ -162,9 +202,14 @@ export function Arena3D({
         container.removeChild(canvas);
       }
     };
-  }, [localPlayerId, localColor, initialRoom]);
+  }, [localPlayerId, localDisplayName, localColor, initialRoom]);
 
-  return <View ref={hostRef as never} style={styles.container} />;
+  return (
+    <View style={styles.container}>
+      <View ref={hostRef as never} style={styles.canvasHost} />
+      <NameplateOverlay nameplates={nameplates} />
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({
@@ -175,4 +220,5 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     backgroundColor: '#060A13',
   },
+  canvasHost: { flex: 1 },
 });

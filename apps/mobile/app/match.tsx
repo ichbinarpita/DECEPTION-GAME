@@ -4,6 +4,7 @@ import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { MissionTerminal3D, RoomId } from '@deception/shared';
 import { Arena3D } from '../src/arena3d/Arena3D';
+import type { NextTaskIndicator } from '../src/arena3d/FacilityScene3D';
 import { VirtualThumbstick } from '../src/arena3d/VirtualThumbstick';
 import { EndMatchScreen } from '../src/components/EndMatchScreen';
 import { FacilityMap } from '../src/components/FacilityMap';
@@ -72,6 +73,7 @@ export default function MatchScreen() {
   const [viewMode, setViewMode] = useState<'3D' | '2D'>('3D');
   const [moveVec, setMoveVec] = useState({ dx: 0, dz: 0 });
   const [nearbyTerminal, setNearbyTerminal] = useState<MissionTerminal3D | null>(null);
+  const [nextTask, setNextTask] = useState<NextTaskIndicator | null>(null);
 
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 250);
@@ -230,43 +232,94 @@ export default function MatchScreen() {
             const blackoutActive = snapshot.activeSabotages.some(
               (s) => s.kind === 'SENSOR_BLACKOUT' && s.endsAtMs > nowMs
             );
-            const myColor =
-              snapshot.publicPlayers.find((p) => p.playerId === snapshot.myState.playerId)
-                ?.avatarColor ?? selectedAvatarColor;
+            const driftActive = snapshot.activeSabotages.some(
+              (s) => s.kind === 'TIMESTAMP_DRIFT' && s.endsAtMs > nowMs
+            );
+            const myPub = snapshot.publicPlayers.find(
+              (p) => p.playerId === snapshot.myState.playerId
+            );
+            const myColor = myPub?.avatarColor ?? selectedAvatarColor;
+            const myName = myPub?.displayName ?? user?.displayName ?? 'You';
             const isSab = snapshot.myState.team === 'SABOTEUR' && !snapshot.myState.isContained;
             return (
               <View style={{ flex: 1, position: 'relative' }}>
                 <Arena3D
                   localPlayerId={snapshot.myState.playerId}
+                  localDisplayName={myName}
                   localColor={myColor}
                   initialRoom={snapshot.myState.currentRoom}
                   localContained={snapshot.myState.isContained}
+                  soundMuted={soundMuted}
+                  assignedMissionIds={snapshot.myState.assignedMissionIds}
                   positions={arenaPositions}
                   lockedRooms={lockedRooms}
                   blackoutActive={blackoutActive}
+                  driftActive={driftActive}
                   moveVector={moveVec}
                   onPositionSend={sendArenaPosition}
                   onNearbyTerminalChange={setNearbyTerminal}
+                  onNextTaskChange={setNextTask}
                 />
 
-                {/* Room badge & subtle WASD hint */}
+                {/* Room badge & compact NEXT TASK directional compass */}
                 <View
                   pointerEvents="none"
                   style={{
                     position: 'absolute',
                     top: 10,
                     left: 10,
-                    backgroundColor: 'rgba(6,10,19,0.78)',
-                    borderWidth: 1,
-                    borderColor: COLORS.glassBorder,
-                    borderRadius: 8,
-                    paddingHorizontal: 10,
-                    paddingVertical: 5,
+                    right: 10,
+                    flexDirection: 'row',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
                   }}
                 >
-                  <Text style={{ color: COLORS.cyan, fontSize: 11, fontWeight: '900' }}>
-                    {snapshot.myState.currentRoom} · {blackoutActive ? 'BLACKOUT FOG' : 'ONLINE'}
-                  </Text>
+                  <View
+                    style={{
+                      backgroundColor: 'rgba(6,10,19,0.78)',
+                      borderWidth: 1,
+                      borderColor: COLORS.glassBorder,
+                      borderRadius: 8,
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                    }}
+                  >
+                    <Text style={{ color: COLORS.cyan, fontSize: 11, fontWeight: '900' }}>
+                      {snapshot.myState.currentRoom} · {blackoutActive ? 'BLACKOUT FOG' : 'ONLINE'}
+                    </Text>
+                  </View>
+
+                  {nextTask && !snapshot.myState.isContained && (
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 5,
+                        backgroundColor: 'rgba(6,10,19,0.82)',
+                        borderWidth: 1,
+                        borderColor: COLORS.emerald,
+                        borderRadius: 8,
+                        paddingHorizontal: 9,
+                        paddingVertical: 4,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          color: COLORS.emerald,
+                          fontSize: 12,
+                          fontWeight: '900',
+                          transform: [
+                            { rotate: `${Math.round((nextTask.angleRad * 180) / Math.PI)}deg` },
+                          ],
+                        }}
+                      >
+                        ➜
+                      </Text>
+                      <Text style={{ color: COLORS.emerald, fontSize: 10, fontWeight: '900' }}>
+                        NEXT: {nextTask.roomId} ({Math.round(nextTask.distance)}m)
+                      </Text>
+                    </View>
+                  )}
                 </View>
 
                 {/* Bottom-Left 360° Touch Virtual Thumbstick */}
@@ -458,6 +511,7 @@ export default function MatchScreen() {
           visible={activeMission !== null}
           missionId={activeMission?.missionId ?? null}
           room={activeMission?.room ?? snapshot.myState.currentRoom}
+          soundMuted={soundMuted}
           onClose={() => setActiveMission(null)}
           onSubmit={submitTask}
         />

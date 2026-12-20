@@ -13,6 +13,33 @@ import {
   type RoomId,
 } from '@deception/shared';
 
+export interface ProjectedNameplate {
+  playerId: string;
+  displayName: string;
+  color: string;
+  isContained: boolean;
+  screenX: number;
+  screenY: number;
+  visible: boolean;
+}
+
+export interface NextTaskIndicator {
+  missionId: string;
+  roomId: RoomId;
+  distance: number;
+  /** Direction arrow angle in radians (0 = right, -PI/2 = up/north). */
+  angleRad: number;
+}
+
+const ROOM_ATMOSPHERE_COLOR: Record<RoomId, string> = {
+  CONTROL: '#22D3EE',  // Cyan
+  POWER: '#EF4444',    // Red
+  SECURITY: '#F59E0B', // Amber
+  LAB: '#A78BFA',      // Violet
+  MEDICAL: '#10B981',  // Emerald
+  HUB: '#60A5FA',      // Steel-blue
+};
+
 interface AgentRig {
   root: THREE.Group;
   bodyGroup: THREE.Group;
@@ -20,12 +47,23 @@ interface AgentRig {
   rightLeg: THREE.Mesh;
   torsoMat: THREE.MeshStandardMaterial;
   visorMat: THREE.MeshStandardMaterial;
+  displayName: string;
+  colorHex: string;
   targetX: number;
   targetZ: number;
   targetYaw: number;
   moving: boolean;
   walkPhase: number;
   isContained: boolean;
+}
+
+interface PooledParticle {
+  mesh: THREE.Mesh;
+  vx: number;
+  vy: number;
+  vz: number;
+  life: number;
+  maxLife: number;
 }
 
 interface DoorVisual {
@@ -43,7 +81,7 @@ interface TerminalVisual {
   baseColor: string;
 }
 
-function createAgentRig(colorHex: string): AgentRig {
+function createAgentRig(colorHex: string, displayName: string): AgentRig {
   const root = new THREE.Group();
   const bodyGroup = new THREE.Group();
   root.add(bodyGroup);
@@ -112,6 +150,8 @@ function createAgentRig(colorHex: string): AgentRig {
     rightLeg,
     torsoMat,
     visorMat,
+    displayName,
+    colorHex,
     targetX: 0,
     targetZ: 0,
     targetYaw: 0,
@@ -212,18 +252,25 @@ export class FacilityScene3D {
   private readonly agents = new Map<string, AgentRig>();
   private readonly doors: DoorVisual[] = [];
   private readonly terminals: TerminalVisual[] = [];
+  private readonly roomLights: Array<{ light: THREE.PointLight; baseIntensity: number }> = [];
+  private readonly dustPool: PooledParticle[] = [];
+  private readonly sparkPool: PooledParticle[] = [];
+  private readonly projVec = new THREE.Vector3();
 
   private localPlayerId: string;
   private localX = 0;
   private localZ = 0;
   private localYaw = 0;
   private clockSec = 0;
+  private dustCooldown = 0;
+  private sparkCooldown = 0;
 
   constructor(
     localPlayerId: string,
     localColor: string,
     initialRoom: RoomId,
-    aspect = 9 / 14
+    aspect = 9 / 14,
+    localDisplayName = 'You'
   ) {
     this.localPlayerId = localPlayerId;
     const spawn = ROOM_LAYOUTS_3D[initialRoom].center;
@@ -252,9 +299,10 @@ export class FacilityScene3D {
     this.scene.add(this.followLight);
 
     this.buildEnvironment();
+    this.buildParticlePools();
 
     // Spawn local player Among-Us-style rig
-    const localRig = createAgentRig(localColor);
+    const localRig = createAgentRig(localColor, localDisplayName);
     localRig.targetX = this.localX;
     localRig.targetZ = this.localZ;
     localRig.root.position.set(this.localX, 0, this.localZ);
@@ -271,10 +319,16 @@ export class FacilityScene3D {
     grid.position.y = -0.18;
     env.add(grid);
 
-    // 6 Neon-trimmed rooms
+    // 6 Neon-trimmed rooms with distinct soft role atmosphere lighting
     for (const room of Object.values(ROOM_LAYOUTS_3D)) {
-      addFloorSlab(env, room.bounds, '#111827', room.color);
+      const atmColor = ROOM_ATMOSPHERE_COLOR[room.roomId];
+      addFloorSlab(env, room.bounds, '#111827', atmColor);
       addLowRoomWalls(env, room.bounds);
+
+      const light = new THREE.PointLight(atmColor, 11, 18, 1.4);
+      light.position.set(room.center.x, 4.2, room.center.z);
+      env.add(light);
+      this.roomLights.push({ light, baseIntensity: 11 });
     }
 
     // Corridors + 8 Glowing Sensor Doors (D1–D8)
@@ -375,6 +429,58 @@ export class FacilityScene3D {
     }
   }
 
+  private buildParticlePools(): void {
+    const dustGeo = new THREE.SphereGeometry(0.11, 6, 6);
+    for (let i = 0; i < 24; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: '#94A3B8',
+        transparent: true,
+        opacity: 0,
+      });
+      const mesh = new THREE.Mesh(dustGeo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.dustPool.push({ mesh, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.45 });
+    }
+
+    const sparkGeo = new THREE.BoxGeometry(0.09, 0.09, 0.09);
+    for (let i = 0; i < 28; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: i % 2 === 0 ? '#F43F5E' : '#F59E0B',
+        transparent: true,
+        opacity: 0,
+      });
+      const mesh = new THREE.Mesh(sparkGeo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.sparkPool.push({ mesh, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.38 });
+    }
+  }
+
+  private spawnDust(x: number, z: number): void {
+    const p = this.dustPool.find((item) => item.life <= 0);
+    if (!p) return;
+    p.life = p.maxLife;
+    p.mesh.visible = true;
+    p.mesh.position.set(x + (Math.random() - 0.5) * 0.25, 0.14, z + (Math.random() - 0.5) * 0.25);
+    p.mesh.scale.setScalar(0.8);
+    p.vx = (Math.random() - 0.5) * 0.6;
+    p.vy = 0.55 + Math.random() * 0.45;
+    p.vz = (Math.random() - 0.5) * 0.6;
+  }
+
+  private spawnSpark(x: number, y: number, z: number): void {
+    const p = this.sparkPool.find((item) => item.life <= 0);
+    if (!p) return;
+    p.life = p.maxLife;
+    p.mesh.visible = true;
+    p.mesh.position.set(x, y, z);
+    p.mesh.scale.setScalar(1);
+    p.vx = (Math.random() - 0.5) * 3.4;
+    p.vy = 1.0 + Math.random() * 2.2;
+    p.vz = (Math.random() - 0.5) * 3.4;
+  }
+
   public syncRemotePositions(positions: ArenaPlayerPosition[]): void {
     const present = new Set<string>();
     for (const p of positions) {
@@ -383,17 +489,20 @@ export class FacilityScene3D {
         const me = this.agents.get(p.playerId);
         if (me) {
           me.isContained = p.isContained;
+          me.displayName = p.displayName;
         }
         continue;
       }
 
       let rig = this.agents.get(p.playerId);
       if (!rig) {
-        rig = createAgentRig(p.avatarColor);
+        rig = createAgentRig(p.avatarColor, p.displayName);
         rig.root.position.set(p.x, 0, p.z);
         this.agents.set(p.playerId, rig);
         this.scene.add(rig.root);
       }
+      rig.displayName = p.displayName;
+      rig.colorHex = p.avatarColor;
       rig.targetX = p.x;
       rig.targetZ = p.z;
       rig.targetYaw = p.yaw;
@@ -424,13 +533,16 @@ export class FacilityScene3D {
     moveInput: { dx: number; dz: number },
     lockedRooms: ReadonlySet<RoomId>,
     blackoutActive: boolean,
-    localContained: boolean
+    localContained: boolean,
+    assignedMissionIds: readonly string[] = [],
+    driftActive = false
   ): {
     x: number;
     z: number;
     yaw: number;
     moving: boolean;
     nearbyTerminal: MissionTerminal3D | null;
+    nextTask: NextTaskIndicator | null;
   } {
     const dt = Math.min(0.08, Math.max(0.004, dtSec));
     this.clockSec += dt;
@@ -467,7 +579,8 @@ export class FacilityScene3D {
       localRig.root.rotation.y = this.localYaw;
     }
 
-    // 2. Smooth 60 FPS interpolation & walk-cycle bobbing for all characters
+    // 2. Smooth 60 FPS interpolation, walk-cycle bobbing, & footstep dust puffs
+    this.dustCooldown -= dt;
     for (const [pid, rig] of this.agents.entries()) {
       if (pid !== this.localPlayerId) {
         const lerp = Math.min(1, dt * 10);
@@ -482,6 +595,9 @@ export class FacilityScene3D {
         rig.leftLeg.rotation.x = swing;
         rig.rightLeg.rotation.x = -swing;
         rig.bodyGroup.position.y = Math.abs(Math.sin(rig.walkPhase)) * 0.09;
+        if (rig.root.visible && this.dustCooldown <= 0 && !rig.isContained) {
+          this.spawnDust(rig.root.position.x, rig.root.position.z);
+        }
       } else {
         rig.leftLeg.rotation.x *= 0.8;
         rig.rightLeg.rotation.x *= 0.8;
@@ -495,8 +611,10 @@ export class FacilityScene3D {
       rig.visorMat.transparent = rig.isContained;
       rig.visorMat.opacity = targetOpacity;
     }
+    if (this.dustCooldown <= 0) this.dustCooldown = 0.14;
 
-    // 3. Door laser barriers during BULKHEAD_LOCK
+    // 3. Door laser barriers & electrical sparks during BULKHEAD_LOCK / BLACKOUT / DRIFT
+    this.sparkCooldown -= dt;
     const doorPulse = 0.45 + 0.25 * Math.sin(this.clockSec * 9);
     for (const d of this.doors) {
       const sealed = lockedRooms.has(d.from) || lockedRooms.has(d.to);
@@ -505,25 +623,79 @@ export class FacilityScene3D {
         (d.barrier.material as THREE.MeshBasicMaterial).opacity = doorPulse;
         d.frameMat.color.set('#F43F5E');
         d.frameMat.emissive.set('#F43F5E');
+        if (this.sparkCooldown <= 0) {
+          this.spawnSpark(d.barrier.position.x, 1.3, d.barrier.position.z);
+        }
       } else {
         d.frameMat.color.set('#22D3EE');
         d.frameMat.emissive.set('#22D3EE');
       }
     }
+    if ((blackoutActive || driftActive) && this.sparkCooldown <= 0) {
+      this.spawnSpark(
+        this.localX + (Math.random() - 0.5) * 7,
+        1.6,
+        this.localZ + (Math.random() - 0.5) * 7
+      );
+    }
+    if (this.sparkCooldown <= 0) this.sparkCooldown = 0.16;
 
-    // 4. Floating spinning Mission Terminal beacons
+    // Update pooled dust & spark particles
+    for (const p of this.dustPool) {
+      if (p.life <= 0) continue;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.mesh.visible = false;
+        continue;
+      }
+      p.mesh.position.x += p.vx * dt;
+      p.mesh.position.y += p.vy * dt;
+      p.mesh.position.z += p.vz * dt;
+      const ratio = p.life / p.maxLife;
+      p.mesh.scale.setScalar(0.8 + (1 - ratio) * 1.1);
+      (p.mesh.material as THREE.MeshBasicMaterial).opacity = ratio * 0.45;
+    }
+    for (const p of this.sparkPool) {
+      if (p.life <= 0) continue;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.mesh.visible = false;
+        continue;
+      }
+      p.vy -= 6.5 * dt;
+      p.mesh.position.x += p.vx * dt;
+      p.mesh.position.y += p.vy * dt;
+      p.mesh.position.z += p.vz * dt;
+      (p.mesh.material as THREE.MeshBasicMaterial).opacity = p.life / p.maxLife;
+    }
+
+    // 4. Floating spinning Mission Terminal beacons + pulsing rings on assigned tasks
     const nearbyTerminal = findNearbyTerminal3D(this.localX, this.localZ);
+    const assignedSet = new Set(assignedMissionIds);
     for (const t of this.terminals) {
       t.beacon.rotation.y += dt * 1.8;
       t.beacon.position.y = 1.85 + Math.sin(this.clockSec * 3.2) * 0.14;
-      const active = nearbyTerminal?.missionId === t.missionId;
-      t.ring.scale.setScalar(active ? 1.25 + Math.sin(this.clockSec * 8) * 0.1 : 1);
-      (t.ring.material as THREE.MeshBasicMaterial).opacity = active ? 0.85 : 0.35;
+      const isNearby = nearbyTerminal?.missionId === t.missionId;
+      const isAssigned = assignedSet.has(t.missionId);
+      const pulseScale = isNearby
+        ? 1.3 + Math.sin(this.clockSec * 8) * 0.12
+        : isAssigned
+        ? 1.15 + Math.sin(this.clockSec * 5) * 0.22
+        : 1;
+      t.ring.scale.setScalar(pulseScale);
+      (t.ring.material as THREE.MeshBasicMaterial).opacity = isNearby
+        ? 0.9
+        : isAssigned
+        ? 0.55 + Math.sin(this.clockSec * 5) * 0.3
+        : 0.25;
     }
 
-    // 5. Fog-of-War lighting dims dramatically during SENSOR_BLACKOUT
+    // 5. Fog-of-War lighting & per-room glow dim dramatically during SENSOR_BLACKOUT
     this.fog.density = blackoutActive ? 0.072 : 0.024;
-    this.ambientLight.intensity = blackoutActive ? 0.22 : 0.85;
+    this.ambientLight.intensity = blackoutActive ? 0.2 : 0.72;
+    for (const rl of this.roomLights) {
+      rl.light.intensity = blackoutActive ? rl.baseIntensity * 0.25 : rl.baseIntensity;
+    }
     this.followLight.color.set(blackoutActive ? '#F43F5E' : '#22D3EE');
     this.followLight.distance = blackoutActive ? 10.5 : 21;
     this.followLight.position.set(this.localX, 4.5, this.localZ);
@@ -536,13 +708,77 @@ export class FacilityScene3D {
     this.camera.position.y = blackoutActive ? 11.5 : 13.5;
     this.camera.lookAt(this.localX, 0.7, this.localZ - 0.3);
 
+    // 7. Nearest assigned Mission Terminal compass vector
+    let nextTask: NextTaskIndicator | null = null;
+    let bestDist = Infinity;
+    for (const t of MISSION_TERMINALS_3D) {
+      if (assignedSet.size > 0 && !assignedSet.has(t.missionId)) continue;
+      const dx = t.x - this.localX;
+      const dz = t.z - this.localZ;
+      const d = Math.hypot(dx, dz);
+      if (d < bestDist) {
+        bestDist = d;
+        nextTask = {
+          missionId: t.missionId,
+          roomId: t.roomId,
+          distance: d,
+          angleRad: Math.atan2(dz, dx),
+        };
+      }
+    }
+
     return {
       x: this.localX,
       z: this.localZ,
       yaw: this.localYaw,
       moving,
       nearbyTerminal,
+      nextTask,
     };
+  }
+
+  /**
+   * Projects every visible character's head position (x, y + 2.05, z) into 2D
+   * viewport pixels — ZERO CanvasTexture, 100% safe on Android expo-gl & Web!
+   */
+  public getProjectedNameplates(
+    viewWidth: number,
+    viewHeight: number
+  ): ProjectedNameplate[] {
+    const out: ProjectedNameplate[] = [];
+    if (viewWidth <= 0 || viewHeight <= 0) return out;
+    this.camera.updateMatrixWorld();
+
+    for (const [pid, rig] of this.agents.entries()) {
+      if (!rig.root.visible) continue;
+      this.projVec.set(
+        rig.root.position.x,
+        rig.root.position.y + 2.05,
+        rig.root.position.z
+      );
+      this.projVec.project(this.camera);
+
+      const inFront = this.projVec.z >= -1 && this.projVec.z <= 1;
+      const screenX = (this.projVec.x * 0.5 + 0.5) * viewWidth;
+      const screenY = (-this.projVec.y * 0.5 + 0.5) * viewHeight;
+      const onScreen =
+        inFront &&
+        screenX >= -20 &&
+        screenX <= viewWidth + 20 &&
+        screenY >= -20 &&
+        screenY <= viewHeight + 20;
+
+      out.push({
+        playerId: pid,
+        displayName: rig.displayName,
+        color: rig.colorHex,
+        isContained: rig.isContained,
+        screenX,
+        screenY,
+        visible: onScreen,
+      });
+    }
+    return out;
   }
 
   public dispose(): void {

@@ -2,11 +2,13 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { RoomId } from '@deception/shared';
 import { COLORS } from '../theme';
+import { playFeedback } from '../utils/feedback';
 
 interface MissionModalProps {
   visible: boolean;
   missionId: string | null;
   room: RoomId;
+  soundMuted?: boolean;
   onClose: () => void;
   onSubmit: (missionId: string, solutionHash: string, elapsedMs: number) => void;
 }
@@ -34,6 +36,7 @@ export function MissionModal({
   visible,
   missionId,
   room,
+  soundMuted = false,
   onClose,
   onSubmit,
 }: MissionModalProps) {
@@ -66,6 +69,7 @@ export function MissionModal({
 
   const triggerErrorShake = () => {
     setFlashState('ERROR');
+    playFeedback('missionFail', soundMuted);
     Animated.sequence([
       Animated.timing(shakeX, { toValue: 10, duration: 45, useNativeDriver: true }),
       Animated.timing(shakeX, { toValue: -10, duration: 45, useNativeDriver: true }),
