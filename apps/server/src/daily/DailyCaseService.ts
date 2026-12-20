@@ -97,6 +97,8 @@ export function generateDailyCase(caseDate = getTodayUtcDate()): {
         transitTargetRoom: null,
         transitEndsAtMs: null,
         diagnosticPingAvailable: false,
+        emergencyMeetingUsed: false,
+        ventCooldownEndsAtMs: 0,
         forgeCharges: 1,
         assignedMissionIds: [],
         completedMissionIds: [],
@@ -120,6 +122,7 @@ export function generateDailyCase(caseDate = getTodayUtcDate()): {
     seq: 1,
     seed: dateToSeed(caseDate),
     preset: 'STANDARD',
+    mapId: 'LAST_FACILITY',
     round: 2,
     maxRounds: 3,
     phase: 'DISCUSSION',
@@ -133,6 +136,8 @@ export function generateDailyCase(caseDate = getTodayUtcDate()): {
     players,
     playerOrder: suspects.map((s) => s.id),
     activeSabotages: [],
+    activeShards: [],
+    activeCctvByPlayer: new Map(),
     timestampDriftOffsetsMs: {},
     groundTruthLog: [
       {

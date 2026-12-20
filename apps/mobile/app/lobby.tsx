@@ -22,6 +22,7 @@ export default function LobbyScreen() {
     clearError,
     toggleReady,
     updatePreset,
+    updateMapId,
     updateRoomVisibility,
     manageBots,
     startMatch,
@@ -341,6 +342,52 @@ export default function LobbyScreen() {
             </View>
           </View>
         )}
+
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>
+            Facility Map {isHost ? '(Host)' : '(Host controlled)'}
+          </Text>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <Pressable
+              disabled={!isHost}
+              style={[
+                styles.presetBtn,
+                lobby.mapId === 'LAST_FACILITY' && styles.presetBtnActive,
+                !isHost && lobby.mapId !== 'LAST_FACILITY' && { opacity: 0.5 },
+              ]}
+              onPress={() => void updateMapId('LAST_FACILITY')}
+            >
+              <Text
+                style={[
+                  styles.presetLabel,
+                  lobby.mapId === 'LAST_FACILITY' && { color: COLORS.cyan },
+                ]}
+              >
+                🏭 The Last Facility
+              </Text>
+              <Text style={styles.presetDesc}>Brushed metal deck · classic</Text>
+            </Pressable>
+            <Pressable
+              disabled={!isHost}
+              style={[
+                styles.presetBtn,
+                lobby.mapId === 'CRYO_STATION_ZERO' && styles.presetBtnActive,
+                !isHost && lobby.mapId !== 'CRYO_STATION_ZERO' && { opacity: 0.5 },
+              ]}
+              onPress={() => void updateMapId('CRYO_STATION_ZERO')}
+            >
+              <Text
+                style={[
+                  styles.presetLabel,
+                  lobby.mapId === 'CRYO_STATION_ZERO' && { color: '#67E8F9' },
+                ]}
+              >
+                ❄ Cryo-Station Zero
+              </Text>
+              <Text style={styles.presetDesc}>Frost plating · steam mist</Text>
+            </Pressable>
+          </View>
+        </View>
 
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>

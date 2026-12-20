@@ -44,6 +44,8 @@ export const ChaosPresetSchema = z.enum([
   'GLASS_HOUSE',
 ]);
 
+export const MapIdSchema = z.enum(['LAST_FACILITY', 'CRYO_STATION_ZERO']);
+
 export const SabotageKindSchema = z.enum([
   'SENSOR_BLACKOUT',
   'TIMESTAMP_DRIFT',
@@ -155,6 +157,25 @@ export const ArenaMovePosSchema = z.object({
   moving: z.boolean(),
 });
 
+export const ArenaCctvToggleSchema = z.object({
+  active: z.boolean(),
+  camRoomId: RoomIdSchema.optional(),
+});
+
+export const ActionEmergencyMeetingSchema = z.object({
+  clientActionId: ClientActionIdSchema,
+});
+
+export const ActionVentSchema = z.object({
+  clientActionId: ClientActionIdSchema,
+  targetRoom: RoomIdSchema,
+});
+
+export const ActionScanShardSchema = z.object({
+  clientActionId: ClientActionIdSchema,
+  shardId: IdSchema,
+});
+
 export const ClientEventSchemas = {
   'room:reconnect': RoomReconnectSchema,
   'action:move': ActionMoveSchema,
@@ -173,4 +194,8 @@ export const ClientEventSchemas = {
   'chat:emote': ChatEmoteSchema,
   'chat:typing': ChatTypingSchema,
   'arena:move_pos': ArenaMovePosSchema,
+  'arena:cctv_toggle': ArenaCctvToggleSchema,
+  'action:emergency_meeting': ActionEmergencyMeetingSchema,
+  'action:vent': ActionVentSchema,
+  'action:scan_shard': ActionScanShardSchema,
 } as const;

@@ -2,7 +2,14 @@ import React, { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { ROOM_LAYOUTS_3D, type MissionTerminal3D, type RoomId } from '@deception/shared';
+import {
+  CCTV_CAMERA_ROOMS,
+  ROOM_LAYOUTS_3D,
+  type DataShard3D,
+  type MissionTerminal3D,
+  type RoomId,
+  type VentLocation3D,
+} from '@deception/shared';
 import { Arena3D } from '../src/arena3d/Arena3D';
 import type { NextTaskIndicator } from '../src/arena3d/FacilityScene3D';
 import { RadarMinimap } from '../src/arena3d/RadarMinimap';
@@ -40,9 +47,16 @@ export default function MatchScreen() {
     floatingEmotes,
     typingPlayers,
     arenaPositions,
+    activeCctvRooms,
+    watchingCctvRoom,
+    arenaShards,
     selectedAvatarColor,
     cameraMode,
     setCameraMode,
+    toggleCctv,
+    callEmergencyMeeting,
+    useVent,
+    scanShard,
     clearError,
     clearAlert,
     toggleSoundMuted,
@@ -78,6 +92,29 @@ export default function MatchScreen() {
   const [nearbyTerminal, setNearbyTerminal] = useState<MissionTerminal3D | null>(null);
   const [nextTask, setNextTask] = useState<NextTaskIndicator | null>(null);
   const [localPos, setLocalPos] = useState<{ x: number; z: number } | null>(null);
+  const [proximity, setProximity] = useState<{
+    nearEmergencyButton: boolean;
+    nearCctvConsole: boolean;
+    nearbyVent: VentLocation3D | null;
+    nearbyShard: DataShard3D | null;
+  }>({
+    nearEmergencyButton: false,
+    nearCctvConsole: false,
+    nearbyVent: null,
+    nearbyShard: null,
+  });
+  const [briefingOrbitActive, setBriefingOrbitActive] = useState(false);
+
+  // Dramatic 3-second 3D Spotlight Orbit cutscene on match BRIEFING reveal
+  useEffect(() => {
+    if (snapshot?.phase === 'BRIEFING') {
+      setBriefingOrbitActive(true);
+      const t = setTimeout(() => setBriefingOrbitActive(false), 3200);
+      return () => clearTimeout(t);
+    }
+    setBriefingOrbitActive(false);
+    return undefined;
+  }, [snapshot?.phase]);
 
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 250);
@@ -139,6 +176,13 @@ export default function MatchScreen() {
   const isSab = snapshot.myState.team === 'SABOTEUR' && !snapshot.myState.isContained;
   const roomFallbackCenter = ROOM_LAYOUTS_3D[snapshot.myState.currentRoom].center;
   const radarPos = localPos ?? roomFallbackCenter;
+  const ventReady = nowMs >= snapshot.myState.ventCooldownEndsAtMs;
+  const roleCutsceneAccent =
+    snapshot.myState.team === 'SABOTEUR'
+      ? '#F43F5E'
+      : snapshot.myState.team === 'NEUTRAL'
+      ? '#FACC15'
+      : '#22D3EE';
 
   if (isFullScreen3D) {
     return (
@@ -148,6 +192,7 @@ export default function MatchScreen() {
           localDisplayName={myName}
           localColor={myColor}
           initialRoom={snapshot.myState.currentRoom}
+          mapId={snapshot.mapId}
           localContained={snapshot.myState.isContained}
           cameraMode={cameraMode}
           fullScreen
@@ -157,12 +202,52 @@ export default function MatchScreen() {
           lockedRooms={lockedRooms}
           blackoutActive={blackoutActive}
           driftActive={driftActive}
+          activeCctvRooms={activeCctvRooms}
+          watchingCctvRoom={watchingCctvRoom}
+          shards={arenaShards}
           moveVector={moveVec}
           onPositionSend={sendArenaPosition}
           onNearbyTerminalChange={setNearbyTerminal}
           onNextTaskChange={setNextTask}
           onLocalPositionChange={setLocalPos}
+          onProximityChange={setProximity}
         />
+
+        {/* Live CCTV Green/Cyan Scanline Overlay */}
+        {watchingCctvRoom && (
+          <View pointerEvents="box-none" style={styles.cctvOverlay}>
+            <View style={styles.cctvTopBanner}>
+              <Text style={styles.cctvRecText}>
+                ● LIVE CCTV · {watchingCctvRoom} CAM
+              </Text>
+              <Text style={styles.cctvSubText}>
+                {blackoutActive ? 'SIGNAL DISRUPTED' : 'FEED ENCRYPTED'}
+              </Text>
+            </View>
+            <View style={styles.cctvControlsRow}>
+              {CCTV_CAMERA_ROOMS.map((rid) => (
+                <Pressable
+                  key={rid}
+                  style={[
+                    styles.cctvBtn,
+                    watchingCctvRoom === rid && styles.cctvBtnActive,
+                  ]}
+                  onPress={() => toggleCctv(true, rid)}
+                >
+                  <Text style={styles.cctvBtnText}>{rid}</Text>
+                </Pressable>
+              ))}
+              <Pressable
+                style={[styles.cctvBtn, styles.cctvExitBtn]}
+                onPress={() => toggleCctv(false)}
+              >
+                <Text style={[styles.cctvBtnText, { color: COLORS.crimson }]}>
+                  EXIT
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        )}
 
         {/* Pulsing Sabotage Danger Vignette */}
         {sabotageActive && (
@@ -317,7 +402,54 @@ export default function MatchScreen() {
 
         {/* Bottom-Right Floating Context Actions */}
         <View style={styles.floatingActions}>
-          {!snapshot.myState.isContained && nearbyTerminal && (
+          {!watchingCctvRoom && !snapshot.myState.isContained && proximity.nearbyShard && (
+            <Pressable
+              style={styles.shardBtn}
+              onPress={() => scanShard(proximity.nearbyShard!.shardId)}
+            >
+              <Text style={styles.shardBtnText}>🔍 SCAN SHARD</Text>
+            </Pressable>
+          )}
+
+          {!watchingCctvRoom &&
+            !snapshot.myState.isContained &&
+            proximity.nearEmergencyButton &&
+            !snapshot.myState.emergencyMeetingUsed && (
+              <Pressable
+                style={styles.emergencyBtn}
+                onPress={callEmergencyMeeting}
+              >
+                <Text style={styles.emergencyBtnText}>🚨 EMERGENCY</Text>
+              </Pressable>
+            )}
+
+          {!watchingCctvRoom && !snapshot.myState.isContained && proximity.nearCctvConsole && (
+            <Pressable
+              style={styles.cctvConsoleBtn}
+              onPress={() => toggleCctv(true, 'HUB')}
+            >
+              <Text style={styles.cctvConsoleBtnText}>📹 WATCH CAMS</Text>
+            </Pressable>
+          )}
+
+          {!watchingCctvRoom &&
+            isSab &&
+            proximity.nearbyVent &&
+            ventReady && (
+              <View style={{ flexDirection: 'row', gap: 6 }}>
+                {proximity.nearbyVent.linkedRooms.map((target) => (
+                  <Pressable
+                    key={target}
+                    style={styles.ventBtn}
+                    onPress={() => useVent(target)}
+                  >
+                    <Text style={styles.ventBtnText}>🕳️ {target}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            )}
+
+          {!watchingCctvRoom && !snapshot.myState.isContained && nearbyTerminal && (
             <Pressable
               style={styles.useTerminalBtn}
               onPress={() =>
@@ -494,7 +626,30 @@ export default function MatchScreen() {
         {/* Phase-Driven Screen Body */}
         <View style={styles.body}>
           {snapshot.phase === 'BRIEFING' && (
-            <RoleBriefingModal snapshot={snapshot} />
+            <View style={{ flex: 1, position: 'relative' }}>
+              <View pointerEvents="none" style={styles.cutsceneBg}>
+                <Arena3D
+                  localPlayerId={snapshot.myState.playerId}
+                  localDisplayName={myName}
+                  localColor={myColor}
+                  initialRoom={snapshot.myState.currentRoom}
+                  mapId={snapshot.mapId}
+                  localContained={false}
+                  cameraMode="CLOSE"
+                  fullScreen
+                  soundMuted
+                  positions={arenaPositions}
+                  lockedRooms={[]}
+                  blackoutActive={false}
+                  cutsceneActive={briefingOrbitActive}
+                  cutsceneAccentColor={roleCutsceneAccent}
+                  moveVector={{ dx: 0, dz: 0 }}
+                  onPositionSend={() => {}}
+                  onNearbyTerminalChange={() => {}}
+                />
+              </View>
+              <RoleBriefingModal snapshot={snapshot} />
+            </View>
           )}
 
           {snapshot.phase === 'MISSION' && viewMode === '2D' && (
@@ -561,13 +716,39 @@ export default function MatchScreen() {
           )}
 
           {(snapshot.phase === 'VOTING' || snapshot.phase === 'RESOLUTION') && (
-            <VotingOverlay
-              snapshot={snapshot}
-              myVoteTarget={myVoteTarget}
-              medicShieldTarget={medicShieldTarget}
-              onCastVote={castVote}
-              onMedicShield={medicShield}
-            />
+            <View style={{ flex: 1, position: 'relative' }}>
+              {snapshot.phase === 'RESOLUTION' &&
+                snapshot.lastVoteResolution?.outcome === 'CONTAINED' &&
+                snapshot.lastVoteResolution.containedPlayerId && (
+                  <View pointerEvents="none" style={styles.cutsceneBg}>
+                    <Arena3D
+                      localPlayerId={snapshot.myState.playerId}
+                      localDisplayName={myName}
+                      localColor={myColor}
+                      initialRoom={snapshot.myState.currentRoom}
+                      mapId={snapshot.mapId}
+                      localContained={snapshot.myState.isContained}
+                      cameraMode="OVERHEAD"
+                      fullScreen
+                      soundMuted
+                      positions={arenaPositions}
+                      lockedRooms={[]}
+                      blackoutActive={false}
+                      containedPodTargetId={snapshot.lastVoteResolution.containedPlayerId}
+                      moveVector={{ dx: 0, dz: 0 }}
+                      onPositionSend={() => {}}
+                      onNearbyTerminalChange={() => {}}
+                    />
+                  </View>
+                )}
+              <VotingOverlay
+                snapshot={snapshot}
+                myVoteTarget={myVoteTarget}
+                medicShieldTarget={medicShieldTarget}
+                onCastVote={castVote}
+                onMedicShield={medicShield}
+              />
+            </View>
           )}
 
           {snapshot.phase === 'ENDED' && (
@@ -814,4 +995,93 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
   },
   pingPillText: { color: '#060A13', fontWeight: '900', fontSize: 11 },
+  cutsceneBg: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    opacity: 0.48,
+    borderRadius: 14,
+    overflow: 'hidden',
+  },
+  cctvOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    borderWidth: 3,
+    borderColor: 'rgba(16,185,129,0.75)',
+    backgroundColor: 'rgba(6,78,59,0.14)',
+    justifyContent: 'space-between',
+    paddingTop: 120,
+    paddingBottom: 34,
+    paddingHorizontal: 16,
+  },
+  cctvTopBanner: {
+    alignSelf: 'center',
+    backgroundColor: 'rgba(2,6,23,0.82)',
+    borderWidth: 1,
+    borderColor: COLORS.emerald,
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    alignItems: 'center',
+  },
+  cctvRecText: { color: COLORS.emerald, fontWeight: '900', fontSize: 12, letterSpacing: 1.5 },
+  cctvSubText: { color: COLORS.cyan, fontWeight: '700', fontSize: 9.5, letterSpacing: 1 },
+  cctvControlsRow: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    gap: 8,
+    flexWrap: 'wrap',
+  },
+  cctvBtn: {
+    backgroundColor: 'rgba(2,6,23,0.88)',
+    borderWidth: 1,
+    borderColor: COLORS.emerald,
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+  },
+  cctvBtnActive: { backgroundColor: 'rgba(16,185,129,0.32)', borderColor: '#6EE7B7' },
+  cctvExitBtn: { borderColor: COLORS.crimson },
+  cctvBtnText: { color: COLORS.emerald, fontWeight: '900', fontSize: 11.5 },
+  emergencyBtn: {
+    backgroundColor: '#EF4444',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderWidth: 2,
+    borderColor: '#FCA5A5',
+  },
+  emergencyBtnText: { color: '#FFFFFF', fontWeight: '900', fontSize: 12 },
+  cctvConsoleBtn: {
+    backgroundColor: COLORS.emeraldBg,
+    borderWidth: 1.5,
+    borderColor: COLORS.emerald,
+    borderRadius: 11,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  cctvConsoleBtnText: { color: COLORS.emerald, fontWeight: '900', fontSize: 11.5 },
+  shardBtn: {
+    backgroundColor: COLORS.cyan,
+    borderRadius: 12,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+    borderWidth: 1.5,
+    borderColor: '#CFFAFE',
+  },
+  shardBtnText: { color: '#060A13', fontWeight: '900', fontSize: 11.5 },
+  ventBtn: {
+    backgroundColor: 'rgba(15,23,42,0.9)',
+    borderWidth: 1.5,
+    borderColor: COLORS.amber,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  ventBtnText: { color: COLORS.amber, fontWeight: '900', fontSize: 10.5 },
 });

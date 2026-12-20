@@ -4,6 +4,7 @@ import {
   MISSION_TERMINALS_3D,
   ROOM_LAYOUTS_3D,
   ROOM_MISSIONS,
+  VENT_LOCATIONS_3D,
   areRoomsAdjacent,
   findShortestPath,
   getCorridorWaypoints3D,
@@ -520,6 +521,45 @@ export class LiveBotManager {
         events.push(...res.events);
         bot.nextMissionAtMs = nowMs + bot.rng.int(6_000, 11_000);
         return events;
+      }
+
+      // Sprint 10A: Saboteur bots occasionally slip through maintenance vents
+      const originVent = VENT_LOCATIONS_3D.find((v) => v.roomId === snap.myState.currentRoom);
+      if (
+        originVent &&
+        nowMs >= snap.myState.ventCooldownEndsAtMs &&
+        bot.rng.next() < (bot.persona === 'AggroSab' ? 0.35 : 0.2)
+      ) {
+        const targetRoom = bot.rng.pick(originVent.linkedRooms);
+        const ventRes = engine.useVent(bot.botId, targetRoom, nextActionId(bot, 'vent'));
+        if (ventRes.ok) {
+          const destVent = VENT_LOCATIONS_3D.find((v) => v.roomId === targetRoom)!;
+          bot.posX = destVent.x;
+          bot.posZ = destVent.z;
+          bot.waypoints3D = [];
+          events.push(...ventRes.events);
+          bot.nextMissionAtMs = nowMs + bot.rng.int(5_000, 9_000);
+          return events;
+        }
+      }
+    }
+
+    // Sprint 10A: Crew bots scan nearby glowing crime-scene Data Shards
+    if (snap.myState.team === 'CREW') {
+      const shardInRoom = engine
+        .getShards()
+        .find((s) => s.roomId === snap.myState.currentRoom);
+      if (shardInRoom && bot.rng.next() < (difficulty === 'SHARP' ? 0.75 : 0.5)) {
+        const scanRes = engine.scanShard(
+          bot.botId,
+          shardInRoom.shardId,
+          nextActionId(bot, 'scan_shard')
+        );
+        if (scanRes.ok) {
+          events.push(...scanRes.events);
+          bot.nextMissionAtMs = nowMs + bot.rng.int(3_000, 6_000);
+          return events;
+        }
       }
     }
 

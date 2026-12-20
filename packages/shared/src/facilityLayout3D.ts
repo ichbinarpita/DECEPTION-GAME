@@ -51,6 +51,51 @@ export interface ArenaPlayerPosition {
   isContained: boolean;
 }
 
+export interface DataShard3D {
+  shardId: string;
+  roomId: RoomId;
+  x: number;
+  z: number;
+  round: number;
+  kind: 'SABOTAGE' | 'VENT';
+}
+
+export interface VentLocation3D {
+  roomId: RoomId;
+  x: number;
+  z: number;
+  interactRadius: number;
+  linkedRooms: RoomId[];
+}
+
+export const EMERGENCY_BUTTON_3D = {
+  roomId: 'HUB' as RoomId,
+  x: 0,
+  z: 0.8,
+  interactRadius: 2.8,
+} as const;
+
+export const CCTV_CONSOLE_3D = {
+  roomId: 'SECURITY' as RoomId,
+  x: 11.4,
+  z: -14.8,
+  interactRadius: 2.9,
+} as const;
+
+export const CCTV_CAMERA_ROOMS: RoomId[] = ['HUB', 'POWER', 'LAB'];
+
+export const CCTV_CAMERA_MOUNTS_3D: Record<'HUB' | 'POWER' | 'LAB', { x: number; z: number; lookX: number; lookZ: number }> = {
+  HUB: { x: 4.8, z: -4.8, lookX: 0, lookZ: 0 },
+  POWER: { x: 10.2, z: 10.2, lookX: 14, lookZ: 14 },
+  LAB: { x: -10.2, z: 10.2, lookX: -14, lookZ: 14 },
+};
+
+export const VENT_LOCATIONS_3D: VentLocation3D[] = [
+  { roomId: 'POWER', x: 17.2, z: 11.5, interactRadius: 2.4, linkedRooms: ['LAB', 'SECURITY'] },
+  { roomId: 'LAB', x: -17.2, z: 11.5, interactRadius: 2.4, linkedRooms: ['POWER', 'SECURITY'] },
+  { roomId: 'SECURITY', x: 17.2, z: -11.5, interactRadius: 2.4, linkedRooms: ['POWER', 'LAB'] },
+];
+
 export const ARENA_PHYSICS = {
   /** Authoritative max walking speed in world units/sec. */
   maxSpeedUnitsPerSec: 6.8,
@@ -62,6 +107,10 @@ export const ARENA_PHYSICS = {
   normalVisionRadius: 15.5,
   /** Reduced vision radius during SENSOR_BLACKOUT (~45% of normal). */
   blackoutVisionRadius: 7.0,
+  /** Metallic vent clank audio alert radius (world units). */
+  ventClankRadius: 8.0,
+  /** Vent cooldown in milliseconds. */
+  ventCooldownMs: 12_000,
   /** Position broadcast/input rate target (~15Hz). */
   sendIntervalMs: 66,
 } as const;
@@ -337,6 +386,54 @@ export function findNearbyTerminal3D(
     if (dSq <= t.interactRadius * t.interactRadius && dSq < bestDistSq) {
       bestDistSq = dSq;
       best = t;
+    }
+  }
+  return best;
+}
+
+export function isNearEmergencyButton3D(x: number, z: number): boolean {
+  const dx = x - EMERGENCY_BUTTON_3D.x;
+  const dz = z - EMERGENCY_BUTTON_3D.z;
+  return dx * dx + dz * dz <= EMERGENCY_BUTTON_3D.interactRadius * EMERGENCY_BUTTON_3D.interactRadius;
+}
+
+export function isNearCctvConsole3D(x: number, z: number): boolean {
+  const dx = x - CCTV_CONSOLE_3D.x;
+  const dz = z - CCTV_CONSOLE_3D.z;
+  return dx * dx + dz * dz <= CCTV_CONSOLE_3D.interactRadius * CCTV_CONSOLE_3D.interactRadius;
+}
+
+export function findNearbyVent3D(x: number, z: number): VentLocation3D | null {
+  let best: VentLocation3D | null = null;
+  let bestDistSq = Infinity;
+  for (const v of VENT_LOCATIONS_3D) {
+    const dx = x - v.x;
+    const dz = z - v.z;
+    const dSq = dx * dx + dz * dz;
+    if (dSq <= v.interactRadius * v.interactRadius && dSq < bestDistSq) {
+      bestDistSq = dSq;
+      best = v;
+    }
+  }
+  return best;
+}
+
+export function findNearbyShard3D(
+  x: number,
+  z: number,
+  shards: readonly DataShard3D[],
+  interactRadius = 2.4
+): DataShard3D | null {
+  let best: DataShard3D | null = null;
+  let bestDistSq = Infinity;
+  const rSq = interactRadius * interactRadius;
+  for (const s of shards) {
+    const dx = x - s.x;
+    const dz = z - s.z;
+    const dSq = dx * dx + dz * dz;
+    if (dSq <= rSq && dSq < bestDistSq) {
+      bestDistSq = dSq;
+      best = s;
     }
   }
   return best;

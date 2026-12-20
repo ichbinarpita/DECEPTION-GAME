@@ -1,5 +1,7 @@
 export type RoomId = 'HUB' | 'CONTROL' | 'POWER' | 'SECURITY' | 'LAB' | 'MEDICAL';
 
+export type MapId = 'LAST_FACILITY' | 'CRYO_STATION_ZERO';
+
 export type Phase =
   | 'LOBBY'
   | 'BRIEFING'
@@ -70,7 +72,10 @@ export type GroundTruthEventType =
   | 'CLUE_FORGED'
   | 'VOTE_CAST'
   | 'CONTAINED'
-  | 'DIAGNOSTIC_PING';
+  | 'DIAGNOSTIC_PING'
+  | 'VENT_USED'
+  | 'EMERGENCY_MEETING'
+  | 'SHARD_SCANNED';
 
 // 1. Immutable Ground Truth (Stored on server/Postgres; NEVER sent until phase === 'ENDED')
 export interface GroundTruthEvent {
@@ -122,6 +127,7 @@ export interface ClientMatchSnapshot {
   phase: Phase;
   phaseEndsAtMs: number;
   preset: ChaosPreset;
+  mapId: MapId;
   facilityProgress: number; // 0 to 100
   activeSabotages: Array<{ kind: SabotageKind; targetRoom?: RoomId; endsAtMs: number }>;
   myState: {
@@ -133,6 +139,8 @@ export interface ClientMatchSnapshot {
     transitEndsAtMs: number | null;
     isContained: boolean;
     diagnosticPingAvailable: boolean;
+    emergencyMeetingUsed: boolean;
+    ventCooldownEndsAtMs: number;
     forgeCharges: number;
     disruptionEnergy?: number; // Populated only for SABOTEUR team
     whisperTargetsAvailable: string[]; // Players met in-room >= 4s this round

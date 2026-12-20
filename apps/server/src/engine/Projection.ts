@@ -143,6 +143,8 @@ export function projectForPlayer(
     transitEndsAtMs: viewer.transitEndsAtMs,
     isContained: viewer.isContained,
     diagnosticPingAvailable: viewer.isContained && viewer.diagnosticPingAvailable,
+    emergencyMeetingUsed: viewer.emergencyMeetingUsed,
+    ventCooldownEndsAtMs: viewer.ventCooldownEndsAtMs,
     forgeCharges: viewer.forgeCharges,
     whisperTargetsAvailable: viewer.whisperUsedThisRound
       ? []
@@ -163,6 +165,7 @@ export function projectForPlayer(
     phase: state.phase,
     phaseEndsAtMs: state.phaseEndsAtMs,
     preset: state.preset,
+    mapId: state.mapId,
     facilityProgress: Math.round(state.facilityProgress),
     activeSabotages,
     myState,

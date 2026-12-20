@@ -4,8 +4,11 @@ import * as THREE from 'three';
 import {
   ARENA_PHYSICS,
   type ArenaPlayerPosition,
+  type DataShard3D,
+  type MapId,
   type MissionTerminal3D,
   type RoomId,
+  type VentLocation3D,
 } from '@deception/shared';
 import {
   FacilityScene3D,
@@ -21,6 +24,7 @@ export interface Arena3DProps {
   localDisplayName?: string;
   localColor: string;
   initialRoom: RoomId;
+  mapId?: MapId;
   localContained: boolean;
   cameraMode?: CameraMode3D;
   fullScreen?: boolean;
@@ -30,11 +34,23 @@ export interface Arena3DProps {
   lockedRooms: RoomId[];
   blackoutActive: boolean;
   driftActive?: boolean;
+  activeCctvRooms?: RoomId[];
+  watchingCctvRoom?: RoomId | null;
+  shards?: DataShard3D[];
+  cutsceneActive?: boolean;
+  cutsceneAccentColor?: string;
+  containedPodTargetId?: string | null;
   moveVector: { dx: number; dz: number };
   onPositionSend: (p: { x: number; z: number; yaw: number; moving: boolean }) => void;
   onNearbyTerminalChange: (terminal: MissionTerminal3D | null) => void;
   onNextTaskChange?: (nextTask: NextTaskIndicator | null) => void;
   onLocalPositionChange?: (pos: { x: number; z: number }) => void;
+  onProximityChange?: (prox: {
+    nearEmergencyButton: boolean;
+    nearCctvConsole: boolean;
+    nearbyVent: VentLocation3D | null;
+    nearbyShard: DataShard3D | null;
+  }) => void;
 }
 
 /**
@@ -46,6 +62,7 @@ export function Arena3D({
   localDisplayName = 'You',
   localColor,
   initialRoom,
+  mapId = 'LAST_FACILITY',
   localContained,
   cameraMode = 'CLOSE',
   fullScreen = false,
@@ -55,11 +72,18 @@ export function Arena3D({
   lockedRooms,
   blackoutActive,
   driftActive = false,
+  activeCctvRooms = [],
+  watchingCctvRoom = null,
+  shards = [],
+  cutsceneActive = false,
+  cutsceneAccentColor = '#22D3EE',
+  containedPodTargetId = null,
   moveVector,
   onPositionSend,
   onNearbyTerminalChange,
   onNextTaskChange,
   onLocalPositionChange,
+  onProximityChange,
 }: Arena3DProps) {
   const hostRef = useRef<HTMLElement | null>(null);
   const sceneRef = useRef<FacilityScene3D | null>(null);
@@ -68,6 +92,26 @@ export function Arena3D({
   useEffect(() => {
     sceneRef.current?.setCameraMode(cameraMode);
   }, [cameraMode]);
+
+  useEffect(() => {
+    sceneRef.current?.setActiveCctvRooms(activeCctvRooms);
+  }, [activeCctvRooms]);
+
+  useEffect(() => {
+    sceneRef.current?.setWatchingCctvRoom(watchingCctvRoom);
+  }, [watchingCctvRoom]);
+
+  useEffect(() => {
+    sceneRef.current?.syncShards(shards);
+  }, [shards]);
+
+  useEffect(() => {
+    sceneRef.current?.setCutsceneState(cutsceneActive, cutsceneAccentColor);
+  }, [cutsceneActive, cutsceneAccentColor]);
+
+  useEffect(() => {
+    sceneRef.current?.setContainmentPodTarget(containedPodTargetId);
+  }, [containedPodTargetId]);
 
   const latestPropsRef = useRef({
     moveVector,
@@ -81,6 +125,7 @@ export function Arena3D({
     onNearbyTerminalChange,
     onNextTaskChange,
     onLocalPositionChange,
+    onProximityChange,
   });
   latestPropsRef.current = {
     moveVector,
@@ -94,6 +139,7 @@ export function Arena3D({
     onNearbyTerminalChange,
     onNextTaskChange,
     onLocalPositionChange,
+    onProximityChange,
   };
 
   useEffect(() => {
@@ -122,7 +168,8 @@ export function Arena3D({
       localColor,
       initialRoom,
       width / Math.max(1, height),
-      localDisplayName
+      localDisplayName,
+      mapId
     );
     sceneRef.current = controller;
 
@@ -191,6 +238,12 @@ export function Arena3D({
         setNameplates(controller.getProjectedNameplates(w, h));
         props.onNextTaskChange?.(result.nextTask);
         props.onLocalPositionChange?.({ x: result.x, z: result.z });
+        props.onProximityChange?.({
+          nearEmergencyButton: result.nearEmergencyButton,
+          nearCctvConsole: result.nearCctvConsole,
+          nearbyVent: result.nearbyVent,
+          nearbyShard: result.nearbyShard,
+        });
       }
 
       if (now - lastSendMs >= ARENA_PHYSICS.sendIntervalMs) {
@@ -216,7 +269,7 @@ export function Arena3D({
         container.removeChild(canvas);
       }
     };
-  }, [localPlayerId, localDisplayName, localColor, initialRoom]);
+  }, [localPlayerId, localDisplayName, localColor, initialRoom, mapId]);
 
   return (
     <View style={[styles.container, fullScreen && styles.fullScreen]}>

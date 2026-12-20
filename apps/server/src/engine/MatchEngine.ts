@@ -2,10 +2,12 @@ import {
   ARENA_PHYSICS,
   AVATAR_COLORS,
   AVATAR_IDS,
+  CCTV_CAMERA_ROOMS,
   FACILITY_GRAPH,
   ROLE_TO_TEAM,
   ROOM_LAYOUTS_3D,
   ROOM_MISSIONS,
+  VENT_LOCATIONS_3D,
   areRoomsAdjacent,
   getDoorBetween,
   getNearestDoorId3D,
@@ -14,9 +16,12 @@ import {
   type ArenaPlayerPosition,
   type ChaosPreset,
   type ClientMatchSnapshot,
+  type ClueCard,
   type ClueReaction,
+  type DataShard3D,
   type GroundTruthEvent,
   type GroundTruthEventType,
+  type MapId,
   type Phase,
   type RoomId,
   type SabotageKind,
@@ -24,7 +29,7 @@ import {
   type TruthTimelinePayload,
 } from '@deception/shared';
 import { EvidenceEngine } from './EvidenceEngine.js';
-import { buildTruthTimeline, projectForPlayer } from './Projection.js';
+import { buildTruthTimeline, projectForPlayer, sanitizeClueCard } from './Projection.js';
 import { SeededRng } from './rng.js';
 import {
   DEFAULT_BALANCE_CONFIG,
@@ -46,6 +51,7 @@ export interface MatchEngineOptions {
   players: PlayerLobbyInput[];
   seed?: number;
   preset?: ChaosPreset;
+  mapId?: MapId;
   startTimeMs?: number;
   config?: Partial<BalanceConfig>;
   /** Optional explicit role map for deterministic unit testing. */
@@ -131,6 +137,8 @@ export class MatchEngine {
         transitTargetRoom: null,
         transitEndsAtMs: null,
         diagnosticPingAvailable: false,
+        emergencyMeetingUsed: false,
+        ventCooldownEndsAtMs: 0,
         forgeCharges: 0,
         assignedMissionIds: assignedMissions,
         completedMissionIds: [],
@@ -155,6 +163,7 @@ export class MatchEngine {
       seq: 0,
       seed,
       preset,
+      mapId: options.mapId ?? 'LAST_FACILITY',
       round: 0,
       maxRounds: 3,
       phase: 'LOBBY',
@@ -172,6 +181,8 @@ export class MatchEngine {
       players,
       playerOrder,
       activeSabotages: [],
+      activeShards: [],
+      activeCctvByPlayer: new Map(),
       timestampDriftOffsetsMs: {},
       groundTruthLog: [],
       serverClues: new Map(),
@@ -297,12 +308,17 @@ export class MatchEngine {
     const duration = this.getPhaseDurationMs(phase);
     this.state.phaseEndsAtMs = this.state.nowMs + duration;
 
+    if (phase !== 'MISSION') {
+      this.state.activeCctvByPlayer.clear();
+    }
+
     if (phase === 'BRIEFING') {
       this.state.round = 1;
     } else if (phase === 'MISSION') {
       this.state.medicShieldTargetThisRound = null;
       this.state.lastVoteResolution = null;
       this.state.coLocationMs.clear();
+      this.state.activeShards = [];
       this.state.activeSabotages = this.state.activeSabotages.filter(
         (s) => s.endsAtMs > this.state.nowMs
       );
@@ -796,6 +812,7 @@ export class MatchEngine {
     const blackout = this.state.activeSabotages.some(
       (s) => s.kind === 'SENSOR_BLACKOUT' && s.endsAtMs > this.state.nowMs
     );
+    const watchedCamRoom = this.state.activeCctvByPlayer.get(viewerId) ?? null;
     const radius =
       this.state.preset === 'GLASS_HOUSE'
         ? 999
@@ -810,7 +827,12 @@ export class MatchEngine {
       if (pid !== viewerId) {
         const dx = p.posX - viewer.posX;
         const dz = p.posZ - viewer.posZ;
-        if (dx * dx + dz * dz > radiusSq) {
+        const inNormalVision = dx * dx + dz * dz <= radiusSq;
+        const inWatchedCam =
+          watchedCamRoom !== null &&
+          !blackout &&
+          p.currentRoom === watchedCamRoom;
+        if (!inNormalVision && !inWatchedCam) {
           continue;
         }
       }
@@ -1021,6 +1043,15 @@ export class MatchEngine {
       durationMs,
     });
 
+    const shard = this.spawnShard(resolvedRoom, 'SABOTAGE', player.posX, player.posZ);
+    events.push(
+      this.makeDomainEvent('SHARD_SPAWNED', `Data shard materialized in ${resolvedRoom}`, {
+        shardId: shard.shardId,
+        roomId: resolvedRoom,
+        kind: shard.kind,
+      })
+    );
+
     events.push(
       this.makeDomainEvent('SABOTAGE_TRIGGERED', `${kind} triggered`, {
         kind,
@@ -1029,6 +1060,285 @@ export class MatchEngine {
       })
     );
     return { ok: true, events };
+  }
+
+  private spawnShard(
+    roomId: RoomId,
+    kind: 'SABOTAGE' | 'VENT',
+    nearX?: number,
+    nearZ?: number
+  ): DataShard3D {
+    const center = ROOM_LAYOUTS_3D[roomId].center;
+    const baseX = nearX ?? center.x;
+    const baseZ = nearZ ?? center.z;
+    const offsetAngle = this.rng.next() * Math.PI * 2;
+    const shard: DataShard3D = {
+      shardId: `sh_${this.state.round}_${++this.eventSeq}`,
+      roomId,
+      x: Math.max(
+        ROOM_LAYOUTS_3D[roomId].bounds.minX + 1.2,
+        Math.min(
+          ROOM_LAYOUTS_3D[roomId].bounds.maxX - 1.2,
+          baseX + Math.cos(offsetAngle) * 1.1
+        )
+      ),
+      z: Math.max(
+        ROOM_LAYOUTS_3D[roomId].bounds.minZ + 1.2,
+        Math.min(
+          ROOM_LAYOUTS_3D[roomId].bounds.maxZ - 1.2,
+          baseZ + Math.sin(offsetAngle) * 1.1
+        )
+      ),
+      round: this.state.round,
+      kind,
+    };
+    this.state.activeShards.push(shard);
+    // Cap active shards to keep 3D scene crisp and lightweight
+    if (this.state.activeShards.length > 8) {
+      this.state.activeShards.shift();
+    }
+    return shard;
+  }
+
+  public getShards(): DataShard3D[] {
+    return this.state.activeShards.map((s) => ({ ...s }));
+  }
+
+  public setCctvWatching(
+    playerId: string,
+    active: boolean,
+    camRoomId?: RoomId
+  ): { ok: boolean; activeCams: RoomId[] } {
+    const player = this.state.players.get(playerId);
+    if (!player || player.isContained || this.state.phase !== 'MISSION') {
+      this.state.activeCctvByPlayer.delete(playerId);
+      return { ok: false, activeCams: this.getActiveCctvRooms() };
+    }
+    if (!active) {
+      this.state.activeCctvByPlayer.delete(playerId);
+      return { ok: true, activeCams: this.getActiveCctvRooms() };
+    }
+    const resolved: RoomId =
+      camRoomId && CCTV_CAMERA_ROOMS.includes(camRoomId) ? camRoomId : 'HUB';
+    this.state.activeCctvByPlayer.set(playerId, resolved);
+    return { ok: true, activeCams: this.getActiveCctvRooms() };
+  }
+
+  public getActiveCctvRooms(): RoomId[] {
+    return [...new Set(this.state.activeCctvByPlayer.values())];
+  }
+
+  public callEmergencyMeeting(
+    playerId: string,
+    clientActionId: string
+  ): EngineCommandResult {
+    if (this.checkAndMarkActionId(clientActionId)) {
+      return { ok: true, duplicate: true, events: [] };
+    }
+    if (this.state.phase !== 'MISSION') {
+      return this.fail('WRONG_PHASE', `Cannot call Emergency Meeting during ${this.state.phase}`);
+    }
+    const player = this.state.players.get(playerId);
+    if (!player) return this.fail('UNKNOWN_PLAYER', 'Player not found');
+    if (player.isContained) {
+      return this.fail('CONTAINED', 'Contained players cannot call Emergency Meetings');
+    }
+    if (player.emergencyMeetingUsed) {
+      return this.fail('MEETING_USED', 'Emergency Meeting button already used by you this match');
+    }
+
+    player.emergencyMeetingUsed = true;
+    this.recordGroundTruth('EMERGENCY_MEETING', playerId, 'HUB', undefined, {
+      round: this.state.round,
+    });
+
+    const events: EngineDomainEvent[] = [
+      this.makeDomainEvent(
+        'EMERGENCY_MEETING_CALLED',
+        `EMERGENCY MEETING called by ${player.displayName}!`,
+        { playerId, displayName: player.displayName }
+      ),
+      this.makeDomainEvent(
+        'PUBLIC_ALERT',
+        `🚨 EMERGENCY MEETING called by ${player.displayName}!`,
+        { playerId }
+      ),
+    ];
+
+    this.state.activeCctvByPlayer.clear();
+    // Snap any active transits before Discussion
+    for (const pid of this.state.playerOrder) {
+      const p = this.state.players.get(pid)!;
+      if (p.transitTargetRoom) {
+        p.currentRoom = p.transitTargetRoom;
+        p.transitTargetRoom = null;
+        p.transitEndsAtMs = null;
+      }
+    }
+    this.transitionTo('DISCUSSION', events);
+    return { ok: true, events };
+  }
+
+  public useVent(
+    playerId: string,
+    targetRoom: RoomId,
+    clientActionId: string
+  ): EngineCommandResult & { nearbyPlayerIds: string[]; originRoom?: RoomId } {
+    if (this.checkAndMarkActionId(clientActionId)) {
+      return { ok: true, duplicate: true, events: [], nearbyPlayerIds: [] };
+    }
+    if (this.state.phase !== 'MISSION') {
+      return {
+        ...this.fail('WRONG_PHASE', `Cannot use vents during ${this.state.phase}`),
+        nearbyPlayerIds: [],
+      };
+    }
+    const player = this.state.players.get(playerId);
+    if (!player) {
+      return { ...this.fail('UNKNOWN_PLAYER', 'Player not found'), nearbyPlayerIds: [] };
+    }
+    if (player.team !== 'SABOTEUR') {
+      return {
+        ...this.fail('FORBIDDEN', 'Only Saboteurs can use maintenance vents'),
+        nearbyPlayerIds: [],
+      };
+    }
+    if (player.isContained) {
+      return {
+        ...this.fail('CONTAINED', 'Contained players cannot use vents'),
+        nearbyPlayerIds: [],
+      };
+    }
+    if (this.state.nowMs < player.ventCooldownEndsAtMs) {
+      return {
+        ...this.fail('VENT_COOLDOWN', 'Maintenance vent is cooling down'),
+        nearbyPlayerIds: [],
+      };
+    }
+    const originVent = VENT_LOCATIONS_3D.find((v) => v.roomId === player.currentRoom);
+    if (!originVent || !originVent.linkedRooms.includes(targetRoom)) {
+      return {
+        ...this.fail('INVALID_VENT', 'Not at a linked maintenance vent'),
+        nearbyPlayerIds: [],
+      };
+    }
+    const targetVent = VENT_LOCATIONS_3D.find((v) => v.roomId === targetRoom)!;
+
+    const originRoom = player.currentRoom;
+    const oldX = player.posX;
+    const oldZ = player.posZ;
+    player.currentRoom = targetRoom;
+    player.posX = targetVent.x;
+    player.posZ = targetVent.z;
+    player.moving = false;
+    player.ventCooldownEndsAtMs = this.state.nowMs + ARENA_PHYSICS.ventCooldownMs;
+
+    this.recordGroundTruth('VENT_USED', playerId, originRoom, undefined, {
+      from: originRoom,
+      to: targetRoom,
+      forensicType: 'THERMAL_SPIKE',
+    });
+
+    const shard = this.spawnShard(originRoom, 'VENT', originVent.x, originVent.z);
+    const clankRadiusSq = ARENA_PHYSICS.ventClankRadius * ARENA_PHYSICS.ventClankRadius;
+    const nearbyPlayerIds: string[] = [];
+    for (const pid of this.state.playerOrder) {
+      if (pid === playerId) continue;
+      const other = this.state.players.get(pid)!;
+      const dOriginSq = (other.posX - oldX) ** 2 + (other.posZ - oldZ) ** 2;
+      const dDestSq = (other.posX - targetVent.x) ** 2 + (other.posZ - targetVent.z) ** 2;
+      if (dOriginSq <= clankRadiusSq || dDestSq <= clankRadiusSq) {
+        nearbyPlayerIds.push(pid);
+      }
+    }
+
+    const events: EngineDomainEvent[] = [
+      this.makeDomainEvent('VENT_USED', `Thermal spike in ${originRoom}`, {
+        from: originRoom,
+        to: targetRoom,
+      }),
+      this.makeDomainEvent('SHARD_SPAWNED', `Thermal shard detected in ${originRoom}`, {
+        shardId: shard.shardId,
+        roomId: originRoom,
+        kind: shard.kind,
+      }),
+    ];
+    this.bumpSeq();
+    return { ok: true, events, nearbyPlayerIds, originRoom };
+  }
+
+  public scanShard(
+    playerId: string,
+    shardId: string,
+    clientActionId: string
+  ): EngineCommandResult & { clue?: ClueCard } {
+    if (this.checkAndMarkActionId(clientActionId)) {
+      return { ok: true, duplicate: true, events: [] };
+    }
+    if (this.state.phase !== 'MISSION') {
+      return this.fail('WRONG_PHASE', `Cannot scan shards during ${this.state.phase}`);
+    }
+    const player = this.state.players.get(playerId);
+    if (!player) return this.fail('UNKNOWN_PLAYER', 'Player not found');
+    if (player.isContained) return this.fail('CONTAINED', 'Contained players cannot scan shards');
+
+    const idx = this.state.activeShards.findIndex((s) => s.shardId === shardId);
+    if (idx === -1) {
+      return this.fail('SHARD_NOT_FOUND', 'Data shard already collected or expired');
+    }
+    const shard = this.state.activeShards[idx]!;
+    this.state.activeShards.splice(idx, 1);
+
+    this.recordGroundTruth('SHARD_SCANNED', playerId, shard.roomId, undefined, {
+      shardId: shard.shardId,
+      shardKind: shard.kind,
+    });
+
+    const sec = Math.max(0, Math.floor((this.state.nowMs - this.state.startedAtMs) / 1000));
+    const mm = String(Math.floor(sec / 60)).padStart(2, '0');
+    const ss = String(sec % 60).padStart(2, '0');
+    const clueId = `clue_sh_${shard.shardId}`;
+
+    // Zero-leak forensic clue: NEVER reveals Saboteur identity or literal "ALTERED"
+    const rec: ServerClueRecord = {
+      clueId,
+      round: this.state.round,
+      sourceEventId: shard.shardId,
+      trueType: 'CONTEXTUAL',
+      visibleType: 'CONTEXTUAL',
+      headline:
+        shard.kind === 'VENT'
+          ? `Thermal Spike in ${shard.roomId} near maintenance grate at ~${mm}:${ss}.`
+          : `Crime Scene Shard in ${shard.roomId}: sabotage residue detected around ${mm}:${ss}.`,
+      fields: {
+        room: shard.roomId,
+        timeWindow: `${mm}:${ss}`,
+      },
+      provenance: {
+        ownerId: playerId,
+        isRedactedByPlayer: false,
+      },
+      reactions: { VOUCH: [], DOUBT: [], CONTRADICTS: [] },
+    };
+
+    this.state.serverClues.set(clueId, rec);
+    const list = this.state.privateClueIdsByPlayer.get(playerId) ?? [];
+    list.push(clueId);
+    this.state.privateClueIdsByPlayer.set(playerId, list);
+    this.bumpSeq();
+
+    return {
+      ok: true,
+      clue: sanitizeClueCard(rec),
+      events: [
+        this.makeDomainEvent('SHARD_SCANNED', `Data shard analyzed in ${shard.roomId}`, {
+          playerId,
+          shardId: shard.shardId,
+          roomId: shard.roomId,
+          clueId,
+        }),
+      ],
+    };
   }
 
   public diagnosticPing(

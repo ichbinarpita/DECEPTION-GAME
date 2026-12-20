@@ -1,17 +1,30 @@
 import * as THREE from 'three';
 import {
   ARENA_PHYSICS,
+  CCTV_CAMERA_MOUNTS_3D,
+  CCTV_CAMERA_ROOMS,
+  CCTV_CONSOLE_3D,
   CORRIDOR_LAYOUTS_3D,
+  EMERGENCY_BUTTON_3D,
   MISSION_TERMINALS_3D,
   ROOM_LAYOUTS_3D,
+  VENT_LOCATIONS_3D,
+  findNearbyShard3D,
   findNearbyTerminal3D,
+  findNearbyVent3D,
+  isNearCctvConsole3D,
+  isNearEmergencyButton3D,
   resolveSlidePosition3D,
   type ArenaPlayerPosition,
+  type DataShard3D,
   type DoorId,
   type FloorRect,
+  type MapId,
   type MissionTerminal3D,
   type RoomId,
+  type VentLocation3D,
 } from '@deception/shared';
+import { createProceduralTextures, type ProceduralTexturePack } from './proceduralTextures';
 
 export interface ProjectedNameplate {
   playerId: string;
@@ -173,21 +186,25 @@ function addFloorSlab(
   parent: THREE.Group,
   rect: FloorRect,
   colorHex: string,
-  trimColor?: string
+  trimColor?: string,
+  floorMap?: THREE.DataTexture,
+  bumpMap?: THREE.DataTexture
 ): void {
   const w = rect.maxX - rect.minX;
   const d = rect.maxZ - rect.minZ;
   const cx = (rect.minX + rect.maxX) / 2;
   const cz = (rect.minZ + rect.maxZ) / 2;
 
-  const floor = new THREE.Mesh(
-    new THREE.BoxGeometry(w, 0.16, d),
-    new THREE.MeshStandardMaterial({
-      color: new THREE.Color(colorHex),
-      roughness: 0.72,
-      metalness: 0.35,
-    })
-  );
+  const mat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(colorHex),
+    roughness: 0.62,
+    metalness: 0.42,
+    map: floorMap ?? null,
+    bumpMap: bumpMap ?? null,
+    bumpScale: bumpMap ? 0.04 : 0,
+  });
+
+  const floor = new THREE.Mesh(new THREE.BoxGeometry(w, 0.16, d), mat);
   floor.position.set(cx, -0.08, cz);
   parent.add(floor);
 
@@ -212,11 +229,16 @@ function addFloorSlab(
   }
 }
 
-function addLowRoomWalls(parent: THREE.Group, rect: FloorRect): void {
+function addLowRoomWalls(
+  parent: THREE.Group,
+  rect: FloorRect,
+  wallTex?: THREE.DataTexture
+): void {
   const wallMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#1E293B'),
-    roughness: 0.6,
-    metalness: 0.45,
+    color: new THREE.Color('#334155'),
+    roughness: 0.55,
+    metalness: 0.48,
+    map: wallTex ?? null,
   });
   const w = rect.maxX - rect.minX;
   const d = rect.maxZ - rect.minZ;
@@ -254,11 +276,14 @@ function addLowRoomWalls(parent: THREE.Group, rect: FloorRect): void {
 export class FacilityScene3D {
   public readonly scene: THREE.Scene;
   public readonly camera: THREE.PerspectiveCamera;
+  private readonly textures: ProceduralTexturePack;
+  private readonly mapId: MapId;
   private readonly fog: THREE.FogExp2;
   private readonly ambientLight: THREE.AmbientLight;
   private readonly followLight: THREE.PointLight;
   private readonly flashlightTargetLight: THREE.PointLight;
   private readonly strobeLight: THREE.PointLight;
+  private readonly spotlightCutscene: THREE.PointLight;
   private readonly visorCone: THREE.Mesh;
   private readonly agents = new Map<string, AgentRig>();
   private readonly doors: DoorVisual[] = [];
@@ -267,6 +292,10 @@ export class FacilityScene3D {
   private readonly animatedProps: Array<{ update: (t: number, dt: number) => void }> = [];
   private readonly dustPool: PooledParticle[] = [];
   private readonly sparkPool: PooledParticle[] = [];
+  private readonly steamPool: PooledParticle[] = [];
+  private readonly cctvLedMats = new Map<RoomId, THREE.MeshBasicMaterial>();
+  private readonly shardMeshes = new Map<string, { mesh: THREE.Mesh; data: DataShard3D }>();
+  private readonly containmentPod: THREE.Mesh;
   private readonly projVec = new THREE.Vector3();
 
   private localPlayerId: string;
@@ -276,38 +305,49 @@ export class FacilityScene3D {
   private clockSec = 0;
   private dustCooldown = 0;
   private sparkCooldown = 0;
+  private steamCooldown = 0;
   private cameraMode: CameraMode3D = 'CLOSE';
+  private activeCctvRooms = new Set<RoomId>();
+  private watchingCctvRoom: RoomId | null = null;
+  private cutsceneActive = false;
+  private cutsceneAccentColor = '#22D3EE';
+  private currentShards: DataShard3D[] = [];
+  private containedPodTargetId: string | null = null;
 
   constructor(
     localPlayerId: string,
     localColor: string,
     initialRoom: RoomId,
     aspect = 9 / 14,
-    localDisplayName = 'You'
+    localDisplayName = 'You',
+    mapId: MapId = 'LAST_FACILITY'
   ) {
     this.localPlayerId = localPlayerId;
+    this.mapId = mapId;
+    this.textures = createProceduralTextures();
     const spawn = ROOM_LAYOUTS_3D[initialRoom].center;
     this.localX = spawn.x;
     this.localZ = spawn.z;
 
+    const isCryo = mapId === 'CRYO_STATION_ZERO';
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#060A13');
-    this.fog = new THREE.FogExp2('#060A13', 0.024);
+    this.scene.background = new THREE.Color(isCryo ? '#081826' : '#060A13');
+    this.fog = new THREE.FogExp2(isCryo ? '#0C2236' : '#060A13', isCryo ? 0.026 : 0.022);
     this.scene.fog = this.fog;
 
     this.camera = new THREE.PerspectiveCamera(48, aspect, 0.5, 110);
     this.camera.position.set(this.localX, 7.6, this.localZ + 9.2);
     this.camera.lookAt(this.localX, 0.9, this.localZ);
 
-    // Sci-fi moody lighting + player torch + visor flashlight cone + emergency strobe
-    this.ambientLight = new THREE.AmbientLight('#94A3B8', 0.8);
+    // Sci-fi moody lighting + player torch + visor flashlight cone + emergency strobe + cutscene spotlight
+    this.ambientLight = new THREE.AmbientLight(isCryo ? '#BAE6FD' : '#94A3B8', isCryo ? 0.95 : 0.8);
     this.scene.add(this.ambientLight);
 
-    const dirLight = new THREE.DirectionalLight('#E2E8F0', 1.15);
+    const dirLight = new THREE.DirectionalLight(isCryo ? '#E0F2FE' : '#E2E8F0', 1.2);
     dirLight.position.set(16, 28, 18);
     this.scene.add(dirLight);
 
-    this.followLight = new THREE.PointLight('#22D3EE', 15, 20, 1.3);
+    this.followLight = new THREE.PointLight(isCryo ? '#67E8F9' : '#22D3EE', 15, 20, 1.3);
     this.followLight.position.set(this.localX, 4.2, this.localZ);
     this.scene.add(this.followLight);
 
@@ -317,6 +357,23 @@ export class FacilityScene3D {
     this.strobeLight = new THREE.PointLight('#F43F5E', 0, 26, 1.1);
     this.strobeLight.position.set(0, 6.2, 0);
     this.scene.add(this.strobeLight);
+
+    this.spotlightCutscene = new THREE.PointLight('#22D3EE', 0, 12, 1.1);
+    this.scene.add(this.spotlightCutscene);
+
+    // Holographic Containment Glass Pod / Beam shown around eliminated player
+    this.containmentPod = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.05, 1.05, 3.6, 16, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: '#22D3EE',
+        transparent: true,
+        opacity: 0.34,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    this.containmentPod.visible = false;
+    this.scene.add(this.containmentPod);
 
     // Soft translucent directional visor flashlight cone attached to local player facing yaw
     const coneGeo = new THREE.ConeGeometry(2.3, 6.2, 16, 1, true);
@@ -360,15 +417,26 @@ export class FacilityScene3D {
     const pillarTransforms: THREE.Matrix4[] = [];
     const tmpDummy = new THREE.Object3D();
 
-    for (const room of Object.values(ROOM_LAYOUTS_3D)) {
-      const atmColor = ROOM_ATMOSPHERE_COLOR[room.roomId];
-      addFloorSlab(env, room.bounds, '#111827', atmColor);
-      addLowRoomWalls(env, room.bounds);
+    const isCryo = this.mapId === 'CRYO_STATION_ZERO';
+    const roomFloorTex = isCryo ? this.textures.cryoFloor : this.textures.metalFloor;
+    const roomFloorHex = isCryo ? '#8DD3E8' : '#FFFFFF';
 
-      const light = new THREE.PointLight(atmColor, 11, 18, 1.4);
+    for (const room of Object.values(ROOM_LAYOUTS_3D)) {
+      const atmColor = isCryo ? '#67E8F9' : ROOM_ATMOSPHERE_COLOR[room.roomId];
+      addFloorSlab(
+        env,
+        room.bounds,
+        roomFloorHex,
+        atmColor,
+        roomFloorTex,
+        this.textures.metalFloorBump
+      );
+      addLowRoomWalls(env, room.bounds, this.textures.bulkheadWall);
+
+      const light = new THREE.PointLight(atmColor, isCryo ? 12 : 11, 18, 1.4);
       light.position.set(room.center.x, 4.2, room.center.z);
       env.add(light);
-      this.roomLights.push({ light, baseIntensity: 11 });
+      this.roomLights.push({ light, baseIntensity: isCryo ? 12 : 11 });
 
       // Collect ribbed bulkhead pillars for single InstancedMesh draw call
       const { minX, maxX, minZ } = room.bounds;
@@ -379,13 +447,31 @@ export class FacilityScene3D {
       }
     }
 
+    // Extra glowing cryogenic conduit pipes on Map 2 (CRYO_STATION_ZERO)
+    if (isCryo) {
+      const pipeMat = new THREE.MeshStandardMaterial({
+        color: '#38BDF8',
+        emissive: '#06B6D4',
+        emissiveIntensity: 0.7,
+        roughness: 0.25,
+      });
+      const pipeGeo = new THREE.CylinderGeometry(0.18, 0.18, 18, 8);
+      pipeGeo.rotateZ(Math.PI / 2);
+      for (const pz of [-15.5, 15.5]) {
+        const pipe = new THREE.Mesh(pipeGeo, pipeMat);
+        pipe.position.set(0, 2.7, pz);
+        env.add(pipe);
+      }
+    }
+
     // Single InstancedMesh for sci-fi ribbed bulkhead pillars (ultra-low draw calls!)
     if (pillarTransforms.length > 0) {
       const ribGeo = new THREE.BoxGeometry(0.45, 2.2, 0.45);
       const ribMat = new THREE.MeshStandardMaterial({
-        color: '#334155',
+        color: isCryo ? '#64748B' : '#475569',
         roughness: 0.45,
         metalness: 0.6,
+        map: this.textures.bulkheadWall,
       });
       const ribInst = new THREE.InstancedMesh(ribGeo, ribMat, pillarTransforms.length);
       pillarTransforms.forEach((m, i) => ribInst.setMatrixAt(i, m));
@@ -396,20 +482,39 @@ export class FacilityScene3D {
     // Build detailed low-poly procedural interiors for all 6 rooms
     this.buildRoomInteriors(env);
 
-    // Corridors + 8 Twin Sliding Sci-Fi Bulkhead Doors (D1–D8)
+    // Corridors + 8 Twin Sliding Sci-Fi Bulkhead Doors (D1–D8) + Hazard Threshold Strips
     const leafGeo = new THREE.BoxGeometry(0.24, 2.1, 1.72);
+    const hazardMat = new THREE.MeshStandardMaterial({
+      color: '#FFFFFF',
+      map: this.textures.hazardStripe,
+      roughness: 0.55,
+      metalness: 0.25,
+    });
     for (const cor of CORRIDOR_LAYOUTS_3D) {
       for (const rect of cor.rects) {
-        addFloorSlab(env, rect, '#0D1424');
+        addFloorSlab(
+          env,
+          rect,
+          isCryo ? '#6DB6D1' : '#CBD5E1',
+          undefined,
+          roomFloorTex,
+          this.textures.metalFloorBump
+        );
       }
+
+      const isNS = cor.doorPos.orientation === 'NS';
+      const threshold = new THREE.Mesh(
+        new THREE.BoxGeometry(isNS ? 0.95 : 4.0, 0.04, isNS ? 4.0 : 0.95),
+        hazardMat
+      );
+      threshold.position.set(cor.doorPos.x, 0.02, cor.doorPos.z);
+      env.add(threshold);
 
       const frameMat = new THREE.MeshStandardMaterial({
         color: new THREE.Color('#22D3EE'),
         emissive: new THREE.Color('#22D3EE'),
         emissiveIntensity: 0.75,
       });
-
-      const isNS = cor.doorPos.orientation === 'NS';
       const postA = new THREE.Mesh(new THREE.BoxGeometry(0.32, 2.4, 0.32), frameMat);
       const postB = postA.clone();
       if (isNS) {
@@ -683,10 +788,135 @@ export class FacilityScene3D {
         scannerArm.rotation.y += dt * 1.6;
       },
     });
+
+    // Sprint 10A: HUB Emergency Meeting Console (glass-encased glowing red button)
+    const emBase = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.68, 0.78, 0.9, 12),
+      darkPanelMat
+    );
+    emBase.position.set(EMERGENCY_BUTTON_3D.x, 0.45, EMERGENCY_BUTTON_3D.z);
+    env.add(emBase);
+    const emBtn = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.42, 0.42, 0.2, 16),
+      new THREE.MeshStandardMaterial({
+        color: '#EF4444',
+        emissive: '#F43F5E',
+        emissiveIntensity: 1.0,
+      })
+    );
+    emBtn.position.set(EMERGENCY_BUTTON_3D.x, 0.98, EMERGENCY_BUTTON_3D.z);
+    env.add(emBtn);
+    const emGlass = new THREE.Mesh(
+      new THREE.SphereGeometry(0.62, 14, 10, 0, Math.PI * 2, 0, Math.PI / 2),
+      new THREE.MeshBasicMaterial({
+        color: '#FDE68A',
+        transparent: true,
+        opacity: 0.24,
+      })
+    );
+    emGlass.position.set(EMERGENCY_BUTTON_3D.x, 0.92, EMERGENCY_BUTTON_3D.z);
+    env.add(emGlass);
+
+    // Sprint 10A: SECURITY Live CCTV Console
+    const cctvDesk = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.15, 0.85), metalMat);
+    cctvDesk.position.set(CCTV_CONSOLE_3D.x, 0.58, CCTV_CONSOLE_3D.z);
+    env.add(cctvDesk);
+    const cctvScreen = new THREE.Mesh(
+      new THREE.BoxGeometry(1.15, 0.65, 0.08),
+      new THREE.MeshStandardMaterial({
+        color: '#10B981',
+        emissive: '#10B981',
+        emissiveIntensity: 0.85,
+      })
+    );
+    cctvScreen.position.set(CCTV_CONSOLE_3D.x, 1.4, CCTV_CONSOLE_3D.z - 0.12);
+    env.add(cctvScreen);
+
+    // Sprint 10A: Wall-mounted 3D Security Cameras in HUB, POWER, LAB with blinking/solid red LEDs
+    for (const rid of CCTV_CAMERA_ROOMS) {
+      const mount = CCTV_CAMERA_MOUNTS_3D[rid as 'HUB' | 'POWER' | 'LAB'];
+      const camBody = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.3, 0.72), darkPanelMat);
+      camBody.position.set(mount.x, 2.7, mount.z);
+      camBody.lookAt(mount.lookX, 0.8, mount.lookZ);
+      env.add(camBody);
+
+      const ledMat = new THREE.MeshBasicMaterial({ color: '#F43F5E' });
+      const led = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), ledMat);
+      led.position.set(mount.x, 2.92, mount.z);
+      env.add(led);
+      this.cctvLedMats.set(rid, ledMat);
+    }
+
+    // Sprint 10A: Metallic Floor Vent Grates in POWER, LAB, SECURITY
+    for (const v of VENT_LOCATIONS_3D) {
+      const frame = new THREE.Mesh(
+        new THREE.BoxGeometry(1.5, 0.08, 1.25),
+        new THREE.MeshStandardMaterial({
+          color: '#64748B',
+          roughness: 0.35,
+          metalness: 0.85,
+        })
+      );
+      frame.position.set(v.x, 0.04, v.z);
+      env.add(frame);
+      const slitMat = new THREE.MeshBasicMaterial({ color: '#020617' });
+      for (let i = -1; i <= 1; i++) {
+        const slit = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.09, 0.14), slitMat);
+        slit.position.set(v.x, 0.05, v.z + i * 0.34);
+        env.add(slit);
+      }
+    }
   }
 
   public setCameraMode(mode: CameraMode3D): void {
     this.cameraMode = mode;
+  }
+
+  public setActiveCctvRooms(activeCams: RoomId[]): void {
+    this.activeCctvRooms = new Set(activeCams);
+  }
+
+  public setWatchingCctvRoom(camRoomId: RoomId | null): void {
+    this.watchingCctvRoom = camRoomId;
+  }
+
+  public setCutsceneState(active: boolean, accentColor = '#22D3EE'): void {
+    this.cutsceneActive = active;
+    this.cutsceneAccentColor = accentColor;
+  }
+
+  public setContainmentPodTarget(playerId: string | null): void {
+    this.containedPodTargetId = playerId;
+  }
+
+  public syncShards(shards: DataShard3D[]): void {
+    this.currentShards = shards;
+    const activeIds = new Set(shards.map((s) => s.shardId));
+    for (const [sid, entry] of this.shardMeshes.entries()) {
+      if (!activeIds.has(sid)) {
+        this.scene.remove(entry.mesh);
+        entry.mesh.geometry.dispose();
+        (entry.mesh.material as THREE.Material).dispose();
+        this.shardMeshes.delete(sid);
+      }
+    }
+    for (const s of shards) {
+      if (this.shardMeshes.has(s.shardId)) continue;
+      const color = s.kind === 'VENT' ? '#F59E0B' : '#22D3EE';
+      const mesh = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.42),
+        new THREE.MeshStandardMaterial({
+          color,
+          emissive: color,
+          emissiveIntensity: 1.0,
+          roughness: 0.15,
+          metalness: 0.4,
+        })
+      );
+      mesh.position.set(s.x, 0.75, s.z);
+      this.scene.add(mesh);
+      this.shardMeshes.set(s.shardId, { mesh, data: s });
+    }
   }
 
   private buildParticlePools(): void {
@@ -714,6 +944,22 @@ export class FacilityScene3D {
       mesh.visible = false;
       this.scene.add(mesh);
       this.sparkPool.push({ mesh, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.38 });
+    }
+
+    // Rising cryo-steam mist pool for Map 2 (CRYO_STATION_ZERO)
+    if (this.mapId === 'CRYO_STATION_ZERO') {
+      const steamGeo = new THREE.SphereGeometry(0.24, 6, 6);
+      for (let i = 0; i < 20; i++) {
+        const mat = new THREE.MeshBasicMaterial({
+          color: '#BAE6FD',
+          transparent: true,
+          opacity: 0,
+        });
+        const mesh = new THREE.Mesh(steamGeo, mat);
+        mesh.visible = false;
+        this.scene.add(mesh);
+        this.steamPool.push({ mesh, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1.8 });
+      }
     }
   }
 
@@ -803,12 +1049,19 @@ export class FacilityScene3D {
     moving: boolean;
     nearbyTerminal: MissionTerminal3D | null;
     nextTask: NextTaskIndicator | null;
+    nearEmergencyButton: boolean;
+    nearCctvConsole: boolean;
+    nearbyVent: VentLocation3D | null;
+    nearbyShard: DataShard3D | null;
   } {
     const dt = Math.min(0.08, Math.max(0.004, dtSec));
     this.clockSec += dt;
 
-    // 1. Local player movement + wall/Bulkhead Lock sliding collision
-    const inputLen = Math.hypot(moveInput.dx, moveInput.dz);
+    // 1. Local player movement + wall/Bulkhead Lock sliding collision (locked when watching CCTV or cutscene)
+    const inputLen =
+      this.watchingCctvRoom || this.cutsceneActive
+        ? 0
+        : Math.hypot(moveInput.dx, moveInput.dz);
     const moving = inputLen > 0.08;
     if (moving) {
       const nx = moveInput.dx / Math.max(1, inputLen);
@@ -1013,17 +1266,113 @@ export class FacilityScene3D {
       this.localZ + Math.cos(this.localYaw) * 3.6
     );
 
-    // 6. Dual Smooth Camera Modes: CLOSE (~38° pitch inside rooms) & OVERHEAD (tactical)
-    const isClose = this.cameraMode === 'CLOSE';
-    const camHeight = isClose ? (blackoutActive ? 6.8 : 7.6) : 14.8;
-    const camBack = isClose ? 9.1 : 11.4;
-    const desiredCamX = this.localX;
-    const desiredCamZ = this.localZ + camBack;
+    // Animate CCTV camera LEDs (blink slowly normally, solid bright red when actively watched)
+    for (const [rid, mat] of this.cctvLedMats.entries()) {
+      const watched = this.activeCctvRooms.has(rid);
+      if (watched) {
+        mat.color.set('#FF1E42');
+      } else {
+        const blinkOn = Math.sin(this.clockSec * 3.5 + rid.length) > 0.25;
+        mat.color.set(blinkOn ? '#991B1B' : '#1E293B');
+      }
+    }
+
+    // Animate spinning crime-scene Data Shards
+    for (const entry of this.shardMeshes.values()) {
+      entry.mesh.rotation.y += dt * 2.8;
+      entry.mesh.rotation.x += dt * 0.9;
+      entry.mesh.position.y = 0.72 + Math.sin(this.clockSec * 4.2 + entry.data.x) * 0.16;
+    }
+
+    // Holographic Containment pod beam around eliminated player
+    if (this.containedPodTargetId) {
+      const targetRig = this.agents.get(this.containedPodTargetId);
+      if (targetRig && targetRig.root.visible) {
+        this.containmentPod.visible = true;
+        this.containmentPod.position.set(
+          targetRig.root.position.x,
+          1.8,
+          targetRig.root.position.z
+        );
+        this.containmentPod.rotation.y += dt * 1.4;
+      } else {
+        this.containmentPod.visible = false;
+      }
+    } else {
+      this.containmentPod.visible = false;
+    }
+
+    // Cryo-steam rising mist particles on Map 2 (CRYO_STATION_ZERO)
+    if (this.steamPool.length > 0) {
+      this.steamCooldown -= dt;
+      if (this.steamCooldown <= 0) {
+        this.steamCooldown = 0.18;
+        const s = this.steamPool.find((item) => item.life <= 0);
+        if (s) {
+          s.life = s.maxLife;
+          s.mesh.visible = true;
+          s.mesh.position.set(
+            this.localX + (Math.random() - 0.5) * 14,
+            0.25,
+            this.localZ + (Math.random() - 0.5) * 14
+          );
+          s.vx = (Math.random() - 0.5) * 0.25;
+          s.vy = 0.75 + Math.random() * 0.45;
+          s.vz = (Math.random() - 0.5) * 0.25;
+        }
+      }
+      for (const s of this.steamPool) {
+        if (s.life <= 0) continue;
+        s.life -= dt;
+        if (s.life <= 0) {
+          s.mesh.visible = false;
+          continue;
+        }
+        s.mesh.position.x += s.vx * dt;
+        s.mesh.position.y += s.vy * dt;
+        s.mesh.position.z += s.vz * dt;
+        const ratio = s.life / s.maxLife;
+        s.mesh.scale.setScalar(0.9 + (1 - ratio) * 1.6);
+        (s.mesh.material as THREE.MeshBasicMaterial).opacity = ratio * 0.22;
+      }
+    }
+
+    // 6. Camera Mode: Role Reveal Spotlight Orbit | Live CCTV Feed | CLOSE | OVERHEAD
     const damping = Math.min(1, dt * 6.5);
-    this.camera.position.x += (desiredCamX - this.camera.position.x) * damping;
-    this.camera.position.z += (desiredCamZ - this.camera.position.z) * damping;
-    this.camera.position.y += (camHeight - this.camera.position.y) * damping;
-    this.camera.lookAt(this.localX, isClose ? 0.9 : 0.5, this.localZ - 0.35);
+    if (this.cutsceneActive) {
+      const orbitAngle = this.clockSec * 1.35;
+      const orbitR = 3.6;
+      const cx = this.localX + Math.sin(orbitAngle) * orbitR;
+      const cz = this.localZ + Math.cos(orbitAngle) * orbitR;
+      this.camera.position.x += (cx - this.camera.position.x) * Math.min(1, dt * 5);
+      this.camera.position.z += (cz - this.camera.position.z) * Math.min(1, dt * 5);
+      this.camera.position.y += (2.4 - this.camera.position.y) * Math.min(1, dt * 5);
+      this.camera.lookAt(this.localX, 1.0, this.localZ);
+      this.spotlightCutscene.color.set(this.cutsceneAccentColor);
+      this.spotlightCutscene.intensity = 28;
+      this.spotlightCutscene.position.set(this.localX, 4.0, this.localZ);
+    } else if (
+      this.watchingCctvRoom &&
+      CCTV_CAMERA_ROOMS.includes(this.watchingCctvRoom)
+    ) {
+      this.spotlightCutscene.intensity = 0;
+      const mount = CCTV_CAMERA_MOUNTS_3D[this.watchingCctvRoom as 'HUB' | 'POWER' | 'LAB'];
+      this.camera.position.x += (mount.x - this.camera.position.x) * damping;
+      this.camera.position.z += (mount.z - this.camera.position.z) * damping;
+      this.camera.position.y += (6.8 - this.camera.position.y) * damping;
+      this.camera.lookAt(mount.lookX, 0.4, mount.lookZ);
+    } else {
+      this.spotlightCutscene.intensity = 0;
+      const isClose = this.cameraMode === 'CLOSE';
+      const camHeight = isClose ? (blackoutActive ? 6.8 : 7.6) : 14.8;
+      const camBack = isClose ? 9.1 : 11.4;
+      const desiredCamX = this.localX;
+      const desiredCamZ = this.localZ + camBack;
+      this.camera.position.x += (desiredCamX - this.camera.position.x) * damping;
+      this.camera.position.z += (desiredCamZ - this.camera.position.z) * damping;
+      this.camera.position.y += (camHeight - this.camera.position.y) * damping;
+      this.camera.lookAt(this.localX, isClose ? 0.9 : 0.5, this.localZ - 0.35);
+    }
 
     // 7. Nearest assigned Mission Terminal compass vector
     let nextTask: NextTaskIndicator | null = null;
@@ -1051,6 +1400,10 @@ export class FacilityScene3D {
       moving,
       nearbyTerminal,
       nextTask,
+      nearEmergencyButton: isNearEmergencyButton3D(this.localX, this.localZ),
+      nearCctvConsole: isNearCctvConsole3D(this.localX, this.localZ),
+      nearbyVent: findNearbyVent3D(this.localX, this.localZ),
+      nearbyShard: findNearbyShard3D(this.localX, this.localZ, this.currentShards),
     };
   }
 
@@ -1099,6 +1452,7 @@ export class FacilityScene3D {
   }
 
   public dispose(): void {
+    this.textures.dispose();
     this.scene.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
         obj.geometry.dispose();

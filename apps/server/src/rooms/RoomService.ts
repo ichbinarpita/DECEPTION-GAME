@@ -6,6 +6,7 @@ import {
   type BotDifficulty,
   type ChaosPreset,
   type ClueReaction,
+  type MapId,
   type RoomVisibility,
 } from '@deception/shared';
 import {
@@ -39,6 +40,7 @@ export interface RoomRecord {
   roomCode: string;
   hostUserId: string;
   preset: ChaosPreset;
+  mapId: MapId;
   botDifficulty: BotDifficulty;
   visibility: RoomVisibility;
   autoFillBots: boolean;
@@ -62,6 +64,7 @@ export interface PublicLobbyState {
   roomCode: string;
   hostUserId: string;
   preset: ChaosPreset;
+  mapId: MapId;
   botDifficulty: BotDifficulty;
   visibility: RoomVisibility;
   autoFillBots: boolean;
@@ -210,6 +213,7 @@ export class RoomService {
       roomCode: room.roomCode,
       hostUserId: room.hostUserId,
       preset: room.preset,
+      mapId: room.mapId,
       botDifficulty: room.botDifficulty,
       visibility: room.visibility,
       autoFillBots: room.autoFillBots,
@@ -336,6 +340,7 @@ export class RoomService {
       roomCode,
       hostUserId: hostUser.userId,
       preset,
+      mapId: 'LAST_FACILITY',
       botDifficulty,
       visibility: 'PRIVATE',
       autoFillBots: true,
@@ -624,6 +629,23 @@ export class RoomService {
     return room;
   }
 
+  public setMapId(
+    roomCode: string,
+    hostUserId: string,
+    mapId: MapId
+  ): RoomRecord {
+    const room = this.getRoomByCode(roomCode);
+    if (!room) throw new RoomServiceError('ROOM_NOT_FOUND', 'Room not found', 404);
+    if (room.hostUserId !== hostUserId) {
+      throw new RoomServiceError('FORBIDDEN', 'Only host can change map', 403);
+    }
+    if (room.status !== 'LOBBY') {
+      throw new RoomServiceError('INVALID_PHASE', 'Cannot change map after match start', 409);
+    }
+    room.mapId = mapId;
+    return room;
+  }
+
   public async startMatch(
     roomCode: string,
     hostUserId: string,
@@ -677,6 +699,7 @@ export class RoomService {
       players,
       seed: options?.seed ?? Math.floor(Math.random() * 2_000_000_000),
       preset: room.preset,
+      mapId: room.mapId,
       startTimeMs: Date.now(),
       config: options?.config,
       forcedRoles: options?.forcedRoles,

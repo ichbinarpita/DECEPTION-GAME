@@ -9,6 +9,7 @@ import {
   BotDifficultySchema,
   ChaosPresetSchema,
   ClientEventSchemas,
+  MapIdSchema,
   RoomVisibilitySchema,
   type ClientToServerEvents,
   type ServerToClientEvents,
@@ -57,6 +58,10 @@ const ReadySchema = z.object({
 
 const PresetUpdateSchema = z.object({
   preset: ChaosPresetSchema,
+});
+
+const MapUpdateSchema = z.object({
+  mapId: MapIdSchema,
 });
 
 const DailyCaseSubmitSchema = z.object({
@@ -230,6 +235,15 @@ export async function createDeceptionServer(
           text: `ALERT: ${String(ev.data.kind ?? 'SABOTAGE').replace(/_/g, ' ')} triggered!`,
           sentAtMs: ev.timestampMs,
         });
+      }
+      if (ev.type === 'SHARD_SPAWNED' || ev.type === 'SHARD_SCANNED') {
+        io.to(roomChannel).emit('arena:shards', room.engine.getShards());
+      }
+      if (ev.type === 'EMERGENCY_MEETING_CALLED') {
+        io.to(roomChannel).emit('arena:cctv_status', { activeCams: [] });
+      }
+      if (ev.type === 'PHASE_CHANGED' && ev.data?.phase !== 'MISSION') {
+        io.to(roomChannel).emit('arena:cctv_status', { activeCams: [] });
       }
       if (ev.type === 'DIAGNOSTIC_PING' && ev.data) {
         io.to(roomChannel).emit('match:ticker', {
@@ -460,6 +474,27 @@ export async function createDeceptionServer(
         parsed.data.visibility,
         parsed.data.autoFillBots,
         parsed.data.targetPlayers
+      );
+      emitLobbyUpdate(room);
+      res.json({ room: roomService.toPublicLobby(room) });
+    } catch (err) {
+      sendRoomError(res, err);
+    }
+  });
+
+  app.post('/rooms/:code/map', (req, res) => {
+    const auth = requireGuestAuth(req, res);
+    if (!auth) return;
+    const parsed = MapUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
+      return;
+    }
+    try {
+      const room = roomService.setMapId(
+        String(req.params.code),
+        auth.userId,
+        parsed.data.mapId
       );
       emitLobbyUpdate(room);
       res.json({ room: roomService.toPublicLobby(room) });
@@ -1125,6 +1160,113 @@ export async function createDeceptionServer(
       );
       if (res.events.length > 0) {
         void roomService.syncPersistence(room);
+        handleRoomEvents(room, res.events);
+      }
+    });
+
+    socket.on('arena:cctv_toggle', (raw) => {
+      const parsed = ClientEventSchemas['arena:cctv_toggle'].safeParse(raw);
+      if (!parsed.success) return;
+      const room = session.roomCode
+        ? roomService.getRoomByCode(session.roomCode)
+        : roomService.getRoomForUser(session.userId);
+      if (!room || !room.engine) return;
+      const res = room.engine.setCctvWatching(
+        session.userId,
+        parsed.data.active,
+        parsed.data.camRoomId
+      );
+      io.to(`room:${room.roomCode}`).emit('arena:cctv_status', {
+        activeCams: res.activeCams,
+      });
+      emitPositionsToRoom(room);
+    });
+
+    socket.on('action:emergency_meeting', (raw) => {
+      const p = guardPacket(
+        'action:emergency_meeting',
+        ClientEventSchemas['action:emergency_meeting'],
+        raw
+      );
+      if (!p) return;
+      runEngineAction(p.clientActionId, (room) =>
+        room.engine!.callEmergencyMeeting(session.userId, p.clientActionId)
+      );
+    });
+
+    socket.on('action:vent', (raw) => {
+      const p = guardPacket('action:vent', ClientEventSchemas['action:vent'], raw);
+      if (!p) return;
+      const room = session.roomCode
+        ? roomService.getRoomByCode(session.roomCode)
+        : roomService.getRoomForUser(session.userId);
+      if (!room || !room.engine) {
+        socket.emit('match:error', {
+          clientActionId: p.clientActionId,
+          code: 'NO_ACTIVE_MATCH',
+          message: 'No active match',
+        });
+        return;
+      }
+      const res = room.engine.useVent(session.userId, p.targetRoom, p.clientActionId);
+      if (!res.ok) {
+        socket.emit('match:error', {
+          clientActionId: p.clientActionId,
+          code: res.errorCode ?? 'ACTION_REJECTED',
+          message: res.errorMessage ?? 'Vent rejected',
+        });
+        return;
+      }
+      if (!res.duplicate) {
+        void roomService.syncPersistence(room);
+        handleRoomEvents(room, res.events);
+        emitPositionsToRoom(room);
+        for (const nearbyId of res.nearbyPlayerIds) {
+          const sids = userSockets.get(nearbyId);
+          if (!sids) continue;
+          for (const sid of sids) {
+            io.to(sid).emit('arena:vent_alert', {
+              roomId: res.originRoom ?? p.targetRoom,
+              message: 'Metallic clank heard from a maintenance vent nearby!',
+              sentAtMs: Date.now(),
+            });
+          }
+        }
+      }
+    });
+
+    socket.on('action:scan_shard', (raw) => {
+      const p = guardPacket(
+        'action:scan_shard',
+        ClientEventSchemas['action:scan_shard'],
+        raw
+      );
+      if (!p) return;
+      const room = session.roomCode
+        ? roomService.getRoomByCode(session.roomCode)
+        : roomService.getRoomForUser(session.userId);
+      if (!room || !room.engine) {
+        socket.emit('match:error', {
+          clientActionId: p.clientActionId,
+          code: 'NO_ACTIVE_MATCH',
+          message: 'No active match',
+        });
+        return;
+      }
+      const res = room.engine.scanShard(session.userId, p.shardId, p.clientActionId);
+      if (!res.ok) {
+        socket.emit('match:error', {
+          clientActionId: p.clientActionId,
+          code: res.errorCode ?? 'ACTION_REJECTED',
+          message: res.errorMessage ?? 'Shard scan failed',
+        });
+        return;
+      }
+      if (!res.duplicate) {
+        void roomService.syncPersistence(room);
+        if (res.clue) {
+          socket.emit('clue:received', res.clue);
+        }
         handleRoomEvents(room, res.events);
       }
     });

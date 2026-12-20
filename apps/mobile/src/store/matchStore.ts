@@ -11,7 +11,9 @@ import type {
   ClientToServerEvents,
   ClueCard,
   ClueReaction,
+  DataShard3D,
   EmoteKind,
+  MapId,
   PublicLobbySnapshot,
   RoleId,
   RoomId,
@@ -145,6 +147,9 @@ interface MatchStoreState {
   floatingEmotes: FloatingEmoteItem[];
   typingPlayers: TypingItem[];
   arenaPositions: ArenaPlayerPosition[];
+  activeCctvRooms: RoomId[];
+  watchingCctvRoom: RoomId | null;
+  arenaShards: DataShard3D[];
   publicRooms: PublicLobbySnapshot[];
   cameraMode: 'CLOSE' | 'OVERHEAD';
 
@@ -159,6 +164,11 @@ interface MatchStoreState {
   sendEmote: (emote: EmoteKind) => void;
   sendTyping: (activity: string, isActive: boolean) => void;
   sendArenaPosition: (p: { x: number; z: number; yaw: number; moving: boolean }) => void;
+  toggleCctv: (active: boolean, camRoomId?: RoomId) => void;
+  callEmergencyMeeting: () => void;
+  useVent: (targetRoom: RoomId) => void;
+  scanShard: (shardId: string) => void;
+  updateMapId: (mapId: MapId) => Promise<void>;
 
   loginGuest: (displayName: string) => Promise<boolean>;
   createRoom: (preset?: ChaosPreset) => Promise<boolean>;
@@ -295,6 +305,9 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
     floatingEmotes: [],
     typingPlayers: [],
     arenaPositions: [],
+    activeCctvRooms: [],
+    watchingCctvRoom: null,
+    arenaShards: [],
     publicRooms: [],
     cameraMode: 'CLOSE',
 
@@ -798,6 +811,9 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
       });
 
       socket.on('match:phase_change', (payload) => {
+        if (payload.phase !== 'MISSION') {
+          set({ watchingCctvRoom: null });
+        }
         if (payload.phase === 'VOTING') {
           set({ myVoteTarget: null });
           playFeedback('voteCountdownTick', get().soundMuted);
@@ -863,6 +879,24 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
 
       socket.on('arena:positions', (positions) => {
         set({ arenaPositions: positions });
+      });
+
+      socket.on('arena:cctv_status', (payload) => {
+        set({ activeCctvRooms: payload.activeCams });
+      });
+
+      socket.on('arena:shards', (shards) => {
+        set({ arenaShards: shards });
+      });
+
+      socket.on('arena:vent_alert', (payload) => {
+        playFeedback('sabotageAlarm', get().soundMuted);
+        showAlert(`⚠ ${payload.message}`);
+      });
+
+      socket.on('clue:received', (clue) => {
+        playFeedback('cluePin', get().soundMuted);
+        showAlert(`🔍 New Clue: ${clue.headline.slice(0, 60)}`);
       });
 
       socket.on('chat:broadcast', (msg) => {
@@ -1076,6 +1110,51 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
 
     sendArenaPosition: (p) => {
       activeSocket?.emit('arena:move_pos', p);
+    },
+
+    toggleCctv: (active, camRoomId) => {
+      set({ watchingCctvRoom: active ? camRoomId ?? 'HUB' : null });
+      activeSocket?.emit('arena:cctv_toggle', { active, camRoomId });
+    },
+
+    callEmergencyMeeting: () => {
+      playFeedback('sabotageAlarm', get().soundMuted);
+      activeSocket?.emit('action:emergency_meeting', {
+        clientActionId: generateActionId(),
+      });
+    },
+
+    useVent: (targetRoom) => {
+      playFeedback('tapMove', get().soundMuted);
+      activeSocket?.emit('action:vent', {
+        clientActionId: generateActionId(),
+        targetRoom,
+      });
+      showAlert(`Vented to ${targetRoom}!`);
+    },
+
+    scanShard: (shardId) => {
+      playFeedback('cluePin', get().soundMuted);
+      activeSocket?.emit('action:scan_shard', {
+        clientActionId: generateActionId(),
+        shardId,
+      });
+    },
+
+    updateMapId: async (mapId) => {
+      const { token, serverUrl, lobby } = get();
+      if (!token || !lobby) return;
+      try {
+        const res = await apiJson<{ room: PublicLobbySnapshot }>(
+          `${normalizeServerUrl(serverUrl)}/rooms/${lobby.roomCode}/map`,
+          'POST',
+          { mapId },
+          token
+        );
+        set({ lobby: res.room });
+      } catch (err) {
+        showError(err instanceof Error ? err.message : 'Failed to update map');
+      }
     },
   };
 });

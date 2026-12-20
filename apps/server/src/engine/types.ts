@@ -2,7 +2,9 @@ import type {
   AvatarId,
   ChaosPreset,
   ClueReaction,
+  DataShard3D,
   GroundTruthEvent,
+  MapId,
   Phase,
   RoleId,
   RoomId,
@@ -31,6 +33,8 @@ export interface ServerPlayerState {
   transitTargetRoom: RoomId | null;
   transitEndsAtMs: number | null;
   diagnosticPingAvailable: boolean;
+  emergencyMeetingUsed: boolean;
+  ventCooldownEndsAtMs: number;
   forgeCharges: number;
   assignedMissionIds: string[];
   completedMissionIds: string[];
@@ -143,6 +147,7 @@ export interface ServerMatchState {
   seq: number;
   seed: number;
   preset: ChaosPreset;
+  mapId: MapId;
   round: number;
   maxRounds: number;
   phase: Phase;
@@ -156,6 +161,8 @@ export interface ServerMatchState {
   players: Map<string, ServerPlayerState>;
   playerOrder: string[];
   activeSabotages: ActiveSabotage[];
+  activeShards: DataShard3D[];
+  activeCctvByPlayer: Map<string, RoomId>;
   timestampDriftOffsetsMs: Partial<Record<RoomId, number>>;
   groundTruthLog: GroundTruthEvent[];
   serverClues: Map<string, ServerClueRecord>;
@@ -191,6 +198,10 @@ export interface EngineDomainEvent {
     | 'SABOTAGE_TRIGGERED'
     | 'CLOCK_CALIBRATED'
     | 'DIAGNOSTIC_PING'
+    | 'EMERGENCY_MEETING_CALLED'
+    | 'VENT_USED'
+    | 'SHARD_SPAWNED'
+    | 'SHARD_SCANNED'
     | 'CLUE_ISSUED'
     | 'CLUE_SHARED'
     | 'CLUE_FORGED'
