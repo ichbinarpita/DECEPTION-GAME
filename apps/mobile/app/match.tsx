@@ -250,6 +250,8 @@ export default function MatchScreen() {
           localHeadgear={myPub?.headgear ?? selectedHeadgear}
           localVisorTint={myPub?.visorTint ?? selectedVisorTint}
           localPet={myPub?.pet ?? selectedPet}
+          graphicsQuality={settings.graphicsQuality}
+          reducedMotion={settings.reducedMotion}
           pixelRatioCap={graphicsPixelRatioCap(settings.graphicsQuality)}
           showNameplates={settings.showNameplates}
           overheadEmotes={overheadEmotes}
@@ -878,6 +880,9 @@ export default function MatchScreen() {
                   localPlayerId={snapshot.myState.playerId}
                   localDisplayName={myName}
                   localColor={myColor}
+                  graphicsQuality={settings.graphicsQuality}
+                  reducedMotion={settings.reducedMotion}
+                  pixelRatioCap={graphicsPixelRatioCap(settings.graphicsQuality)}
                   initialRoom={snapshot.myState.currentRoom}
                   mapId={snapshot.mapId}
                   localContained={false}
@@ -978,6 +983,9 @@ export default function MatchScreen() {
                       localPlayerId={snapshot.myState.playerId}
                       localDisplayName={myName}
                       localColor={myColor}
+                      graphicsQuality={settings.graphicsQuality}
+                      reducedMotion={settings.reducedMotion}
+                      pixelRatioCap={graphicsPixelRatioCap(settings.graphicsQuality)}
                       initialRoom={snapshot.myState.currentRoom}
                       mapId={snapshot.mapId}
                       localContained={snapshot.myState.isContained}

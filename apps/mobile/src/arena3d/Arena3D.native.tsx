@@ -21,6 +21,7 @@ import {
   type ProjectedNameplate,
 } from './FacilityScene3D';
 import { NameplateOverlay } from './NameplateOverlay';
+import type { GraphicsQuality } from '../store/settingsStore';
 import { playFootstep } from '../utils/feedback';
 
 export interface Arena3DProps {
@@ -30,6 +31,8 @@ export interface Arena3DProps {
   localHeadgear?: CosmeticHeadgearId;
   localVisorTint?: VisorTintId;
   localPet?: CompanionPetId;
+  graphicsQuality?: GraphicsQuality;
+  reducedMotion?: boolean;
   pixelRatioCap?: number;
   showNameplates?: boolean;
   overheadEmotes?: Record<string, string>;
@@ -76,6 +79,9 @@ export function Arena3D({
   localHeadgear = 'NONE',
   localVisorTint = 'CYAN',
   localPet = 'NONE',
+  graphicsQuality = 'BALANCED',
+  reducedMotion = false,
+  pixelRatioCap = 1.5,
   showNameplates = true,
   overheadEmotes = {},
   initialRoom,
@@ -131,6 +137,23 @@ export function Arena3D({
     sceneRef.current?.setContainmentPodTarget(containedPodTargetId);
   }, [containedPodTargetId]);
 
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  useEffect(() => {
+    sceneRef.current?.setGraphicsQuality(graphicsQuality);
+    if (rendererRef.current) {
+      try {
+        rendererRef.current.shadowMap.enabled = graphicsQuality !== 'PERFORMANCE';
+        rendererRef.current.shadowMap.needsUpdate = true;
+      } catch {
+        // Ignore shadow map toggle errors on unsupported native GL drivers
+      }
+    }
+  }, [graphicsQuality]);
+
+  useEffect(() => {
+    sceneRef.current?.setReducedMotion(reducedMotion);
+  }, [reducedMotion]);
+
   const latestPropsRef = useRef({
     moveVector,
     lockedRooms,
@@ -168,6 +191,8 @@ export function Arena3D({
     return () => {
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
       sceneRef.current?.dispose();
+      rendererRef.current?.dispose();
+      rendererRef.current = null;
       sceneRef.current = null;
     };
   }, []);
@@ -208,7 +233,18 @@ export function Arena3D({
       context: gl as unknown as WebGLRenderingContext,
       antialias: true,
     });
+    // On expo-gl, gl.drawingBufferWidth/Height are already in physical pixels; keep pixelRatio=1
+    // so viewport never clips on high-DPI Android displays.
+    void pixelRatioCap;
+    renderer.setPixelRatio(1);
     renderer.setSize(width, height, false);
+    try {
+      renderer.shadowMap.enabled = graphicsQuality !== 'PERFORMANCE';
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    } catch {
+      renderer.shadowMap.enabled = false;
+    }
+    rendererRef.current = renderer;
 
     const controller = new FacilityScene3D(
       localPlayerId,
@@ -219,7 +255,9 @@ export function Arena3D({
       mapId,
       localHeadgear,
       localVisorTint,
-      localPet
+      localPet,
+      graphicsQuality,
+      reducedMotion
     );
     sceneRef.current = controller;
 

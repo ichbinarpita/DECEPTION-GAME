@@ -20,6 +20,7 @@ import {
   type ProjectedNameplate,
 } from './FacilityScene3D';
 import { NameplateOverlay } from './NameplateOverlay';
+import type { GraphicsQuality } from '../store/settingsStore';
 import { playFootstep } from '../utils/feedback';
 
 export interface Arena3DProps {
@@ -29,6 +30,8 @@ export interface Arena3DProps {
   localHeadgear?: CosmeticHeadgearId;
   localVisorTint?: VisorTintId;
   localPet?: CompanionPetId;
+  graphicsQuality?: GraphicsQuality;
+  reducedMotion?: boolean;
   pixelRatioCap?: number;
   showNameplates?: boolean;
   overheadEmotes?: Record<string, string>;
@@ -75,6 +78,8 @@ export function Arena3D({
   localHeadgear = 'NONE',
   localVisorTint = 'CYAN',
   localPet = 'NONE',
+  graphicsQuality = 'BALANCED',
+  reducedMotion = false,
   pixelRatioCap = 1.5,
   showNameplates = true,
   overheadEmotes = {},
@@ -131,6 +136,19 @@ export function Arena3D({
     sceneRef.current?.setContainmentPodTarget(containedPodTargetId);
   }, [containedPodTargetId]);
 
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  useEffect(() => {
+    sceneRef.current?.setGraphicsQuality(graphicsQuality);
+    if (rendererRef.current) {
+      rendererRef.current.shadowMap.enabled = graphicsQuality !== 'PERFORMANCE';
+      rendererRef.current.shadowMap.needsUpdate = true;
+    }
+  }, [graphicsQuality]);
+
+  useEffect(() => {
+    sceneRef.current?.setReducedMotion(reducedMotion);
+  }, [reducedMotion]);
+
   const latestPropsRef = useRef({
     moveVector,
     lockedRooms,
@@ -180,6 +198,9 @@ export function Arena3D({
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, pixelRatioCap));
     renderer.setSize(width, height, false);
+    renderer.shadowMap.enabled = graphicsQuality !== 'PERFORMANCE';
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    rendererRef.current = renderer;
 
     const controller = new FacilityScene3D(
       localPlayerId,
@@ -190,7 +211,9 @@ export function Arena3D({
       mapId,
       localHeadgear,
       localVisorTint,
-      localPet
+      localPet,
+      graphicsQuality,
+      reducedMotion
     );
     sceneRef.current = controller;
 
@@ -294,6 +317,7 @@ export function Arena3D({
       window.removeEventListener('keyup', onKeyUp);
       controller.dispose();
       renderer.dispose();
+      rendererRef.current = null;
       sceneRef.current = null;
       if (canvas.parentElement === container) {
         container.removeChild(canvas);

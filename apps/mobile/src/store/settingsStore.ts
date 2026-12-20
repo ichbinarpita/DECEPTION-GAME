@@ -227,7 +227,7 @@ export function joystickSizePx(sz: JoystickSize): number {
 }
 
 export function graphicsPixelRatioCap(q: GraphicsQuality): number {
-  if (q === 'PERFORMANCE') return 1.0;
+  if (q === 'PERFORMANCE') return 1.25;
   if (q === 'ULTRA') return 2.0;
   return 1.5;
 }
