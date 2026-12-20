@@ -1,0 +1,436 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import type { ChaosPreset } from '@deception/shared';
+import type { EventStore } from '../db/EventStore.js';
+import {
+  MatchEngine,
+  type BalanceConfig,
+  type EngineDomainEvent,
+  type ServerPlayerState,
+} from '../engine/index.js';
+
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export interface RoomMember {
+  userId: string;
+  displayName: string;
+  isReady: boolean;
+  isConnected: boolean;
+  joinedAtMs: number;
+}
+
+export interface RoomRecord {
+  roomId: string;
+  roomCode: string;
+  hostUserId: string;
+  preset: ChaosPreset;
+  maxPlayers: number;
+  status: 'LOBBY' | 'IN_MATCH' | 'ENDED';
+  members: Map<string, RoomMember>;
+  memberOrder: string[];
+  matchId: string | null;
+  engine: MatchEngine | null;
+  lastPersistedGtCount: number;
+  truthTimelineBroadcasted: boolean;
+  createdAtMs: number;
+}
+
+export interface PublicLobbyState {
+  roomId: string;
+  roomCode: string;
+  hostUserId: string;
+  preset: ChaosPreset;
+  maxPlayers: number;
+  status: 'LOBBY' | 'IN_MATCH' | 'ENDED';
+  matchId: string | null;
+  players: Array<{
+    userId: string;
+    displayName: string;
+    isReady: boolean;
+    isConnected: boolean;
+    isHost: boolean;
+  }>;
+}
+
+export class RoomServiceError extends Error {
+  constructor(
+    public readonly code: string,
+    message: string,
+    public readonly httpStatus = 400
+  ) {
+    super(message);
+  }
+}
+
+export class RoomService {
+  private readonly roomsByCode = new Map<string, RoomRecord>();
+  private readonly userActiveRoom = new Map<string, string>();
+  private tickTimer: ReturnType<typeof setInterval> | null = null;
+
+  constructor(
+    private readonly eventStore: EventStore,
+    private readonly onRoomEvents?: (room: RoomRecord, events: EngineDomainEvent[]) => void,
+    private readonly tickIntervalMs = 250
+  ) {}
+
+  private generateRoomCode(): string {
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const bytes = randomBytes(6);
+      let code = '';
+      for (let i = 0; i < 6; i++) {
+        code += CODE_ALPHABET[bytes[i]! % CODE_ALPHABET.length]!;
+      }
+      if (!this.roomsByCode.has(code)) return code;
+    }
+    throw new RoomServiceError('CODE_EXHAUSTED', 'Failed to allocate room code', 500);
+  }
+
+  public startTicker(): void {
+    if (this.tickTimer) return;
+    this.tickTimer = setInterval(() => {
+      const now = Date.now();
+      for (const room of this.roomsByCode.values()) {
+        if (!room.engine || room.status !== 'IN_MATCH') continue;
+        const events = room.engine.tick(now);
+        if (events.length > 0) {
+          void this.syncPersistence(room);
+          if (room.engine.getPhase() === 'ENDED') {
+            room.status = 'ENDED';
+          }
+          this.onRoomEvents?.(room, events);
+        }
+      }
+    }, this.tickIntervalMs);
+    this.tickTimer.unref?.();
+  }
+
+  public stopTicker(): void {
+    if (this.tickTimer) {
+      clearInterval(this.tickTimer);
+      this.tickTimer = null;
+    }
+  }
+
+  public getRoomByCode(roomCode: string): RoomRecord | undefined {
+    return this.roomsByCode.get(roomCode.trim().toUpperCase());
+  }
+
+  public getRoomForUser(userId: string): RoomRecord | undefined {
+    const code = this.userActiveRoom.get(userId);
+    return code ? this.roomsByCode.get(code) : undefined;
+  }
+
+  public getActiveRoomCount(): number {
+    return this.roomsByCode.size;
+  }
+
+  public toPublicLobby(room: RoomRecord): PublicLobbyState {
+    return {
+      roomId: room.roomId,
+      roomCode: room.roomCode,
+      hostUserId: room.hostUserId,
+      preset: room.preset,
+      maxPlayers: room.maxPlayers,
+      status: room.status,
+      matchId: room.matchId,
+      players: room.memberOrder.map((uid) => {
+        const m = room.members.get(uid)!;
+        return {
+          userId: m.userId,
+          displayName: m.displayName,
+          isReady: m.isReady,
+          isConnected: m.isConnected,
+          isHost: m.userId === room.hostUserId,
+        };
+      }),
+    };
+  }
+
+  public async createRoom(
+    hostUser: { userId: string; displayName: string },
+    preset: ChaosPreset = 'STANDARD',
+    maxPlayers = 8
+  ): Promise<RoomRecord> {
+    const clampedMax = Math.max(4, Math.min(8, maxPlayers));
+    const roomId = randomUUID();
+    const roomCode = this.generateRoomCode();
+    const room: RoomRecord = {
+      roomId,
+      roomCode,
+      hostUserId: hostUser.userId,
+      preset,
+      maxPlayers: clampedMax,
+      status: 'LOBBY',
+      members: new Map([
+        [
+          hostUser.userId,
+          {
+            userId: hostUser.userId,
+            displayName: hostUser.displayName,
+            isReady: true,
+            isConnected: true,
+            joinedAtMs: Date.now(),
+          },
+        ],
+      ]),
+      memberOrder: [hostUser.userId],
+      matchId: null,
+      engine: null,
+      lastPersistedGtCount: 0,
+      truthTimelineBroadcasted: false,
+      createdAtMs: Date.now(),
+    };
+
+    this.roomsByCode.set(roomCode, room);
+    this.userActiveRoom.set(hostUser.userId, roomCode);
+    await this.eventStore.upsertRoom({
+      id: room.roomId,
+      roomCode: room.roomCode,
+      hostUserId: room.hostUserId,
+      preset: room.preset,
+      maxPlayers: room.maxPlayers,
+      status: room.status,
+    });
+    return room;
+  }
+
+  public joinRoom(
+    roomCode: string,
+    user: { userId: string; displayName: string }
+  ): RoomRecord {
+    const room = this.getRoomByCode(roomCode);
+    if (!room) {
+      throw new RoomServiceError('ROOM_NOT_FOUND', `Room ${roomCode} not found`, 404);
+    }
+
+    const existing = room.members.get(user.userId);
+    if (existing) {
+      existing.isConnected = true;
+      this.userActiveRoom.set(user.userId, room.roomCode);
+      return room;
+    }
+
+    if (room.status !== 'LOBBY') {
+      throw new RoomServiceError(
+        'MATCH_IN_PROGRESS',
+        'Cannot join a match already in progress',
+        409
+      );
+    }
+    if (room.memberOrder.length >= room.maxPlayers) {
+      throw new RoomServiceError('ROOM_FULL', 'Room has reached max players', 409);
+    }
+
+    room.members.set(user.userId, {
+      userId: user.userId,
+      displayName: user.displayName,
+      isReady: false,
+      isConnected: true,
+      joinedAtMs: Date.now(),
+    });
+    room.memberOrder.push(user.userId);
+    this.userActiveRoom.set(user.userId, room.roomCode);
+    return room;
+  }
+
+  public setReady(roomCode: string, userId: string, isReady: boolean): RoomRecord {
+    const room = this.getRoomByCode(roomCode);
+    if (!room) throw new RoomServiceError('ROOM_NOT_FOUND', 'Room not found', 404);
+    const member = room.members.get(userId);
+    if (!member) throw new RoomServiceError('NOT_IN_ROOM', 'Player not in room', 403);
+    if (room.status !== 'LOBBY') {
+      throw new RoomServiceError('INVALID_PHASE', 'Cannot toggle ready after match start', 409);
+    }
+    member.isReady = isReady;
+    return room;
+  }
+
+  public async setPreset(
+    roomCode: string,
+    userId: string,
+    preset: ChaosPreset
+  ): Promise<RoomRecord> {
+    const room = this.getRoomByCode(roomCode);
+    if (!room) throw new RoomServiceError('ROOM_NOT_FOUND', 'Room not found', 404);
+    if (room.hostUserId !== userId) {
+      throw new RoomServiceError('FORBIDDEN', 'Only host can change Chaos Preset', 403);
+    }
+    if (room.status !== 'LOBBY') {
+      throw new RoomServiceError('INVALID_PHASE', 'Cannot change preset after match start', 409);
+    }
+    room.preset = preset;
+    await this.eventStore.upsertRoom({
+      id: room.roomId,
+      roomCode: room.roomCode,
+      hostUserId: room.hostUserId,
+      preset: room.preset,
+      maxPlayers: room.maxPlayers,
+      status: room.status,
+    });
+    return room;
+  }
+
+  public async startMatch(
+    roomCode: string,
+    hostUserId: string,
+    options?: {
+      seed?: number;
+      config?: Partial<BalanceConfig>;
+      forcedRoles?: Record<string, ServerPlayerState['role']>;
+      requireAllReady?: boolean;
+    }
+  ): Promise<{ room: RoomRecord; events: EngineDomainEvent[] }> {
+    const room = this.getRoomByCode(roomCode);
+    if (!room) throw new RoomServiceError('ROOM_NOT_FOUND', 'Room not found', 404);
+    if (room.hostUserId !== hostUserId) {
+      throw new RoomServiceError('FORBIDDEN', 'Only host can start the match', 403);
+    }
+    if (room.status !== 'LOBBY') {
+      throw new RoomServiceError('MATCH_ALREADY_STARTED', 'Match already started', 409);
+    }
+    if (room.memberOrder.length < 4 || room.memberOrder.length > 8) {
+      throw new RoomServiceError(
+        'INVALID_PLAYER_COUNT',
+        `DECEPTION requires 4-8 players (have ${room.memberOrder.length})`,
+        400
+      );
+    }
+    const requireAllReady = options?.requireAllReady ?? true;
+    if (requireAllReady) {
+      const notReady = room.memberOrder.filter((uid) => !room.members.get(uid)!.isReady);
+      if (notReady.length > 0) {
+        throw new RoomServiceError(
+          'PLAYERS_NOT_READY',
+          'All players must be Ready before starting',
+          409
+        );
+      }
+    }
+
+    const matchId = randomUUID();
+    const players = room.memberOrder.map((uid) => {
+      const m = room.members.get(uid)!;
+      return { playerId: m.userId, displayName: m.displayName };
+    });
+
+    const engine = new MatchEngine({
+      matchId,
+      players,
+      seed: options?.seed ?? Math.floor(Math.random() * 2_000_000_000),
+      preset: room.preset,
+      startTimeMs: Date.now(),
+      config: options?.config,
+      forcedRoles: options?.forcedRoles,
+    });
+
+    const startRes = engine.startMatch();
+    if (!startRes.ok) {
+      throw new RoomServiceError(
+        startRes.errorCode ?? 'START_FAILED',
+        startRes.errorMessage ?? 'Failed to start match',
+        500
+      );
+    }
+
+    room.matchId = matchId;
+    room.engine = engine;
+    room.status = 'IN_MATCH';
+    room.lastPersistedGtCount = 0;
+    room.truthTimelineBroadcasted = false;
+
+    const raw = engine.__unsafeGetStateForTesting();
+    await this.eventStore.upsertRoom({
+      id: room.roomId,
+      roomCode: room.roomCode,
+      hostUserId: room.hostUserId,
+      preset: room.preset,
+      maxPlayers: room.maxPlayers,
+      status: room.status,
+    });
+    await this.eventStore.createMatch(
+      {
+        id: matchId,
+        roomId: room.roomId,
+        preset: room.preset,
+        startedAt: new Date(raw.startedAtMs),
+      },
+      raw.playerOrder.map((uid) => {
+        const p = raw.players.get(uid)!;
+        return {
+          matchId,
+          userId: uid,
+          roleId: p.role,
+          team: p.team,
+          finalContained: p.isContained,
+        };
+      })
+    );
+
+    this.onRoomEvents?.(room, startRes.events);
+    return { room, events: startRes.events };
+  }
+
+  public markConnected(roomCode: string, userId: string, isConnected: boolean): void {
+    const room = this.getRoomByCode(roomCode);
+    if (!room) return;
+    const member = room.members.get(userId);
+    if (member) {
+      member.isConnected = isConnected;
+    }
+    if (room.engine) {
+      const p = room.engine.__unsafeGetStateForTesting().players.get(userId);
+      if (p) {
+        p.isConnected = isConnected;
+      }
+    }
+  }
+
+  public async syncPersistence(room: RoomRecord): Promise<void> {
+    if (!room.engine || !room.matchId) return;
+    const raw = room.engine.__unsafeGetStateForTesting();
+
+    if (raw.groundTruthLog.length > room.lastPersistedGtCount) {
+      const delta = raw.groundTruthLog.slice(room.lastPersistedGtCount);
+      room.lastPersistedGtCount = raw.groundTruthLog.length;
+      await this.eventStore.appendGroundTruthEvents(room.matchId, delta);
+      for (const ev of delta) {
+        if (ev.type === 'VOTE_CAST') {
+          await this.eventStore.recordVote(
+            room.matchId,
+            ev.round,
+            ev.actorId,
+            String(ev.meta.targetPlayerId ?? 'SKIP')
+          );
+        }
+      }
+    }
+
+    for (const clue of raw.serverClues.values()) {
+      await this.eventStore.upsertServerClue(room.matchId, clue);
+    }
+
+    if (raw.phase === 'ENDED' && raw.winningTeam) {
+      await this.eventStore.endMatch(
+        room.matchId,
+        raw.winningTeam,
+        raw.winReason ?? 'ENDED',
+        raw.playerOrder.map((uid) => {
+          const p = raw.players.get(uid)!;
+          return {
+            matchId: room.matchId!,
+            userId: uid,
+            roleId: p.role,
+            team: p.team,
+            finalContained: p.isContained,
+            result: p.team === raw.winningTeam ? 'WIN' : 'LOSS',
+          };
+        })
+      );
+    }
+  }
+
+  public dispose(): void {
+    this.stopTicker();
+    this.roomsByCode.clear();
+    this.userActiveRoom.clear();
+  }
+}
