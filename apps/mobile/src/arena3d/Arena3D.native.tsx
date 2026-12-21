@@ -208,120 +208,130 @@ export function Arena3D({
   };
 
   const handleContextCreate = (gl: ExpoWebGLRenderingContext) => {
-    const originalPixelStorei = gl.pixelStorei.bind(gl);
-    gl.pixelStorei = (pname: number, param: number | boolean) => {
-      if (pname === gl.UNPACK_FLIP_Y_WEBGL || pname === gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL) {
-        originalPixelStorei(pname, param);
-      }
-    };
-
-    const width = gl.drawingBufferWidth;
-    const height = gl.drawingBufferHeight;
-
-    const fakeCanvas = {
-      width,
-      height,
-      style: {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      clientWidth: width,
-      clientHeight: height,
-    } as unknown as HTMLCanvasElement;
-
-    const renderer = new THREE.WebGLRenderer({
-      canvas: fakeCanvas,
-      context: gl as unknown as WebGLRenderingContext,
-      antialias: true,
-    });
-    // On expo-gl, gl.drawingBufferWidth/Height are already in physical pixels; keep pixelRatio=1
-    // so viewport never clips on high-DPI Android displays.
-    void pixelRatioCap;
-    renderer.setPixelRatio(1);
-    renderer.setSize(width, height, false);
     try {
-      renderer.shadowMap.enabled = graphicsQuality !== 'PERFORMANCE';
-      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    } catch {
-      renderer.shadowMap.enabled = false;
-    }
-    rendererRef.current = renderer;
+      const originalPixelStorei = gl.pixelStorei.bind(gl);
+      gl.pixelStorei = (pname: number, param: number | boolean) => {
+        if (pname === gl.UNPACK_FLIP_Y_WEBGL || pname === gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL) {
+          originalPixelStorei(pname, param);
+        }
+      };
 
-    const controller = new FacilityScene3D(
-      localPlayerId,
-      localColor,
-      initialRoom,
-      width / Math.max(1, height),
-      localDisplayName,
-      mapId,
-      localHeadgear,
-      localVisorTint,
-      localPet,
-      graphicsQuality,
-      reducedMotion
-    );
-    sceneRef.current = controller;
+      const width = gl.drawingBufferWidth;
+      const height = gl.drawingBufferHeight;
+      if (width <= 0 || height <= 0) return;
 
-    let lastMs = Date.now();
-    let lastSendMs = 0;
-    let lastUiMs = 0;
-    let lastTerminalId: string | null = null;
+      const fakeCanvas = {
+        width,
+        height,
+        style: {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        clientWidth: width,
+        clientHeight: height,
+      } as unknown as HTMLCanvasElement;
 
-    const loop = () => {
-      rafRef.current = requestAnimationFrame(loop);
-      const now = Date.now();
-      const dtSec = (now - lastMs) / 1000;
-      lastMs = now;
+      const renderer = new THREE.WebGLRenderer({
+        canvas: fakeCanvas,
+        context: gl as unknown as WebGLRenderingContext,
+        antialias: true,
+      });
+      // On expo-gl, gl.drawingBufferWidth/Height are already in physical pixels; keep pixelRatio=1
+      // so viewport never clips on high-DPI Android displays.
+      void pixelRatioCap;
+      renderer.setPixelRatio(1);
+      renderer.setSize(width, height, false);
+      try {
+        renderer.shadowMap.enabled = graphicsQuality !== 'PERFORMANCE';
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      } catch {
+        renderer.shadowMap.enabled = false;
+      }
+      rendererRef.current = renderer;
 
-      const props = latestPropsRef.current;
-      const result = controller.step(
-        dtSec,
-        props.moveVector,
-        new Set(props.lockedRooms),
-        props.blackoutActive,
-        props.localContained,
-        props.assignedMissionIds,
-        props.driftActive
+      const controller = new FacilityScene3D(
+        localPlayerId,
+        localColor,
+        initialRoom,
+        width / Math.max(1, height),
+        localDisplayName,
+        mapId,
+        localHeadgear,
+        localVisorTint,
+        localPet,
+        graphicsQuality,
+        reducedMotion
       );
+      sceneRef.current = controller;
 
-      renderer.render(controller.scene, controller.camera);
-      gl.endFrameEXP();
+      let lastMs = Date.now();
+      let lastSendMs = 0;
+      let lastUiMs = 0;
+      let lastTerminalId: string | null = null;
 
-      if (result.moving && !props.localContained) {
-        playFootstep(props.soundMuted);
-      }
+      const loop = () => {
+        rafRef.current = requestAnimationFrame(loop);
+        try {
+          const now = Date.now();
+          const dtSec = (now - lastMs) / 1000;
+          lastMs = now;
 
-      const tId = result.nearbyTerminal?.missionId ?? null;
-      if (tId !== lastTerminalId) {
-        lastTerminalId = tId;
-        props.onNearbyTerminalChange(result.nearbyTerminal);
-      }
+          const props = latestPropsRef.current;
+          const result = controller.step(
+            dtSec,
+            props.moveVector,
+            new Set(props.lockedRooms),
+            props.blackoutActive,
+            props.localContained,
+            props.assignedMissionIds,
+            props.driftActive
+          );
 
-      if (now - lastUiMs >= 60) {
-        lastUiMs = now;
-        const { width: vw, height: vh } = sizeRef.current;
-        setNameplates(controller.getProjectedNameplates(vw, vh));
-        props.onNextTaskChange?.(result.nextTask);
-        props.onLocalPositionChange?.({ x: result.x, z: result.z });
-        props.onProximityChange?.({
-          nearEmergencyButton: result.nearEmergencyButton,
-          nearCctvConsole: result.nearCctvConsole,
-          nearTechDesk: result.nearTechDesk,
-          nearbyVent: result.nearbyVent,
-          nearbyShard: result.nearbyShard,
-        });
-      }
+          renderer.render(controller.scene, controller.camera);
+          gl.endFrameEXP();
 
-      if (now - lastSendMs >= ARENA_PHYSICS.sendIntervalMs) {
-        lastSendMs = now;
-        props.onPositionSend({
-          x: result.x,
-          z: result.z,
-          yaw: result.yaw,
-          moving: result.moving,
-        });
-      }
-    };
-    loop();
+          if (result.moving && !props.localContained) {
+            playFootstep(props.soundMuted);
+          }
+
+          const tId = result.nearbyTerminal?.missionId ?? null;
+          if (tId !== lastTerminalId) {
+            lastTerminalId = tId;
+            props.onNearbyTerminalChange(result.nearbyTerminal);
+          }
+
+          if (now - lastUiMs >= 60) {
+            lastUiMs = now;
+            const { width: vw, height: vh } = sizeRef.current;
+            setNameplates(controller.getProjectedNameplates(vw, vh));
+            props.onNextTaskChange?.(result.nextTask);
+            props.onLocalPositionChange?.({ x: result.x, z: result.z });
+            props.onProximityChange?.({
+              nearEmergencyButton: result.nearEmergencyButton,
+              nearCctvConsole: result.nearCctvConsole,
+              nearTechDesk: result.nearTechDesk,
+              nearbyVent: result.nearbyVent,
+              nearbyShard: result.nearbyShard,
+            });
+          }
+
+          if (now - lastSendMs >= ARENA_PHYSICS.sendIntervalMs) {
+            lastSendMs = now;
+            props.onPositionSend({
+              x: result.x,
+              z: result.z,
+              yaw: result.yaw,
+              moving: result.moving,
+            });
+          }
+        } catch {
+          if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+          rafRef.current = null;
+        }
+      };
+      loop();
+    } catch {
+      // Prevent native GL init errors from crashing the app
+    }
   };
 
   return (

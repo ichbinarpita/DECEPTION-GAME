@@ -69,50 +69,61 @@ export function CharacterStage3D({
   };
 
   const handleContextCreate = (gl: ExpoWebGLRenderingContext) => {
-    const orig = gl.pixelStorei.bind(gl);
-    gl.pixelStorei = (pname: number, param: number | boolean) => {
-      if (pname === gl.UNPACK_FLIP_Y_WEBGL || pname === gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL) {
-        orig(pname, param);
-      }
-    };
-    const w = gl.drawingBufferWidth;
-    const h = gl.drawingBufferHeight;
-    const fakeCanvas = {
-      width: w,
-      height: h,
-      style: {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      clientWidth: w,
-      clientHeight: h,
-    } as unknown as HTMLCanvasElement;
+    try {
+      const orig = gl.pixelStorei.bind(gl);
+      gl.pixelStorei = (pname: number, param: number | boolean) => {
+        if (pname === gl.UNPACK_FLIP_Y_WEBGL || pname === gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL) {
+          orig(pname, param);
+        }
+      };
+      const w = gl.drawingBufferWidth;
+      const h = gl.drawingBufferHeight;
+      if (w <= 0 || h <= 0) return;
 
-    const renderer = new THREE.WebGLRenderer({
-      canvas: fakeCanvas,
-      context: gl as unknown as WebGLRenderingContext,
-      antialias: true,
-    });
-    renderer.setPixelRatio(1);
-    renderer.setSize(w, h, false);
-    rendererRef.current = renderer;
+      const fakeCanvas = {
+        width: w,
+        height: h,
+        style: {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        clientWidth: w,
+        clientHeight: h,
+      } as unknown as HTMLCanvasElement;
 
-    const ctrl = new CharacterStageScene3D(mode, w / Math.max(1, h));
-    ctrl.setAccentColor(latestRef.current.accentColor);
-    ctrl.setSquad(latestRef.current.squad);
-    if (latestRef.current.dialogue) ctrl.setDialogue(latestRef.current.dialogue);
-    controllerRef.current = ctrl;
+      const renderer = new THREE.WebGLRenderer({
+        canvas: fakeCanvas,
+        context: gl as unknown as WebGLRenderingContext,
+        antialias: true,
+      });
+      renderer.setPixelRatio(1);
+      renderer.setSize(w, h, false);
+      rendererRef.current = renderer;
 
-    let lastMs = Date.now();
-    const loop = () => {
-      rafRef.current = requestAnimationFrame(loop);
-      const now = Date.now();
-      const dt = (now - lastMs) / 1000;
-      lastMs = now;
-      ctrl.step(dt);
-      renderer.render(ctrl.scene, ctrl.camera);
-      gl.endFrameEXP();
-    };
-    loop();
+      const ctrl = new CharacterStageScene3D(mode, w / Math.max(1, h));
+      ctrl.setAccentColor(latestRef.current.accentColor);
+      ctrl.setSquad(latestRef.current.squad);
+      if (latestRef.current.dialogue) ctrl.setDialogue(latestRef.current.dialogue);
+      controllerRef.current = ctrl;
+
+      let lastMs = Date.now();
+      const loop = () => {
+        rafRef.current = requestAnimationFrame(loop);
+        try {
+          const now = Date.now();
+          const dt = (now - lastMs) / 1000;
+          lastMs = now;
+          ctrl.step(dt);
+          renderer.render(ctrl.scene, ctrl.camera);
+          gl.endFrameEXP();
+        } catch {
+          if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+          rafRef.current = null;
+        }
+      };
+      loop();
+    } catch {
+      // Fallback cleanly to dark background if GPU context fails to initialize
+    }
   };
 
   return (
