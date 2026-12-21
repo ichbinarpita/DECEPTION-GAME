@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Modal,
   Pressable,
@@ -123,6 +123,7 @@ export function Pinboard({
   const [msgIdxOffset, setMsgIdxOffset] = useState(0);
   const [typedLen, setTypedLen] = useState(0);
   const [pttActive, setPttActive] = useState(false);
+  const pttHeldRef = useRef(false);
 
   const activeMsg = useMemo<ChatItem | null>(() => {
     if (chatMessages.length === 0) return null;
@@ -190,7 +191,17 @@ export function Pinboard({
 
   const handlePttIn = async () => {
     if (snapshot.myState.isContained) return;
+    pttHeldRef.current = true;
     const ok = await startVoiceRecording();
+    if (!pttHeldRef.current) {
+      // Released before permission/recording started — stop immediately
+      if (ok) {
+        await stopVoiceRecording();
+      }
+      setPttActive(false);
+      onVoiceState?.(false, false);
+      return;
+    }
     if (ok) {
       setPttActive(true);
       onVoiceState?.(true, true);
@@ -198,6 +209,7 @@ export function Pinboard({
   };
 
   const handlePttOut = async () => {
+    pttHeldRef.current = false;
     if (!pttActive) return;
     setPttActive(false);
     onVoiceState?.(false, false);
@@ -941,7 +953,9 @@ export function Pinboard({
                         paddingVertical: 4,
                       }}
                       onPress={() => {
-                        onSendChat(tmpl);
+                        if (whisperTarget) {
+                          onSendWhisper(whisperTarget, tmpl);
+                        }
                         setShowQuickChat(false);
                       }}
                     >

@@ -65,6 +65,8 @@ export interface RoomRecord {
   matchId: string | null;
   engine: MatchEngine | null;
   lastPersistedGtCount: number;
+  matchEndedPersisted?: boolean;
+  syncQueue?: Promise<void>;
   truthTimelineBroadcasted: boolean;
   readyToVoteIds: Set<string>;
   createdAtMs: number;
@@ -184,7 +186,9 @@ export class RoomService {
           room.readyToVoteIds.clear();
         }
         if (events.length > 0) {
-          void this.syncPersistence(room);
+          void this.syncPersistence(room).catch((err) => {
+            console.error(`[RoomService] syncPersistence error (${room.roomCode}):`, err);
+          });
           if (room.engine.getPhase() === 'ENDED') {
             room.status = 'ENDED';
             if (room.matchId) this.liveBotManager.clearMatch(room.matchId);
@@ -797,6 +801,7 @@ export class RoomService {
     room.matchmakingEndsAtMs = null;
     room.lastBroadcastCountdownSec = null;
     room.lastPersistedGtCount = 0;
+    room.matchEndedPersisted = false;
     room.truthTimelineBroadcasted = false;
     room.readyToVoteIds.clear();
 
@@ -825,6 +830,7 @@ export class RoomService {
         id: matchId,
         roomId: room.roomId,
         preset: room.preset,
+        scenarioId: room.mapId,
         startedAt: new Date(raw.startedAtMs),
       },
       raw.playerOrder.map((uid) => {
@@ -866,6 +872,7 @@ export class RoomService {
     room.engine = null;
     room.matchId = null;
     room.lastPersistedGtCount = 0;
+    room.matchEndedPersisted = false;
     room.truthTimelineBroadcasted = false;
     room.readyToVoteIds.clear();
 
@@ -902,75 +909,87 @@ export class RoomService {
 
   public async syncPersistence(room: RoomRecord): Promise<void> {
     if (!room.engine || !room.matchId) return;
-    const raw = room.engine.__unsafeGetStateForTesting();
+    // Serialize persistence per room so concurrent calls never race or double-award XP
+    const prev = room.syncQueue ?? Promise.resolve();
+    const next = prev
+      .catch(() => {})
+      .then(async () => {
+        if (!room.engine || !room.matchId) return;
+        const raw = room.engine.__unsafeGetStateForTesting();
 
-    if (raw.groundTruthLog.length > room.lastPersistedGtCount) {
-      const delta = raw.groundTruthLog.slice(room.lastPersistedGtCount);
-      room.lastPersistedGtCount = raw.groundTruthLog.length;
-      await this.eventStore.appendGroundTruthEvents(room.matchId, delta);
-      for (const ev of delta) {
-        if (ev.type === 'VOTE_CAST') {
-          await this.eventStore.recordVote(
+        if (raw.groundTruthLog.length > room.lastPersistedGtCount) {
+          const delta = raw.groundTruthLog.slice(room.lastPersistedGtCount);
+          const nextCount = raw.groundTruthLog.length;
+          await this.eventStore.appendGroundTruthEvents(room.matchId, delta);
+          for (const ev of delta) {
+            if (ev.type === 'VOTE_CAST') {
+              await this.eventStore.recordVote(
+                room.matchId,
+                ev.round,
+                ev.actorId,
+                String(ev.meta.targetPlayerId ?? 'SKIP')
+              );
+            }
+          }
+          // Advance pointer ONLY after DB writes succeed so failed inserts retry cleanly
+          room.lastPersistedGtCount = nextCount;
+        }
+
+        for (const clue of raw.serverClues.values()) {
+          await this.eventStore.upsertServerClue(room.matchId, clue);
+        }
+
+        if (raw.phase === 'ENDED' && raw.winningTeam && !room.matchEndedPersisted) {
+          room.matchEndedPersisted = true;
+          const timeline = room.engine.getTruthTimeline();
+          const awardByPlayer = new Map<string, string>();
+          for (const a of timeline.awards) {
+            if (!awardByPlayer.has(a.playerId)) {
+              awardByPlayer.set(a.playerId, a.title);
+            }
+          }
+          await this.eventStore.endMatch(
             room.matchId,
-            ev.round,
-            ev.actorId,
-            String(ev.meta.targetPlayerId ?? 'SKIP')
+            raw.winningTeam,
+            raw.winReason ?? 'ENDED',
+            raw.playerOrder.map((uid) => {
+              const p = raw.players.get(uid)!;
+              return {
+                matchId: room.matchId!,
+                userId: uid,
+                roleId: p.role,
+                team: p.team,
+                finalContained: p.isContained,
+                awardTitle: awardByPlayer.get(uid),
+                result: p.team === raw.winningTeam ? 'WIN' : 'LOSS',
+              };
+            })
           );
-        }
-      }
-    }
 
-    for (const clue of raw.serverClues.values()) {
-      await this.eventStore.upsertServerClue(room.matchId, clue);
-    }
-
-    if (raw.phase === 'ENDED' && raw.winningTeam) {
-      const timeline = room.engine.getTruthTimeline();
-      const awardByPlayer = new Map<string, string>();
-      for (const a of timeline.awards) {
-        if (!awardByPlayer.has(a.playerId)) {
-          awardByPlayer.set(a.playerId, a.title);
+          // Award XP & career medals ONCE at match end
+          for (const uid of raw.playerOrder) {
+            const member = room.members.get(uid);
+            if (member?.isBot) continue;
+            const p = raw.players.get(uid)!;
+            const won = p.team === raw.winningTeam;
+            const xpGain =
+              40 +
+              (won ? 80 : 15) +
+              p.completedMissionIds.length * 15 +
+              p.exposedForgeriesCount * 35;
+            let medal: string | undefined;
+            if (won && p.role === 'SABOTEUR' && !p.isContained) medal = 'Ghost Saboteur';
+            else if (won && p.team === 'CREW' && p.exposedForgeriesCount > 0) medal = 'Zero-Error Sleuth';
+            else if (p.emergencyMeetingUsed) medal = 'Emergency Caller';
+            else if (raw.groundTruthLog.some((e) => e.type === 'SHARD_SCANNED' && e.actorId === uid)) {
+              medal = 'Shard Hunter';
+            }
+            await this.eventStore.awardXp(uid, xpGain, medal);
+          }
         }
-      }
-      await this.eventStore.endMatch(
-        room.matchId,
-        raw.winningTeam,
-        raw.winReason ?? 'ENDED',
-        raw.playerOrder.map((uid) => {
-          const p = raw.players.get(uid)!;
-          return {
-            matchId: room.matchId!,
-            userId: uid,
-            roleId: p.role,
-            team: p.team,
-            finalContained: p.isContained,
-            awardTitle: awardByPlayer.get(uid),
-            result: p.team === raw.winningTeam ? 'WIN' : 'LOSS',
-          };
-        })
-      );
-
-      // Sprint 10B: Award XP & career medals automatically at match end
-      for (const uid of raw.playerOrder) {
-        const member = room.members.get(uid);
-        if (member?.isBot) continue;
-        const p = raw.players.get(uid)!;
-        const won = p.team === raw.winningTeam;
-        const xpGain =
-          40 +
-          (won ? 80 : 15) +
-          p.completedMissionIds.length * 15 +
-          p.exposedForgeriesCount * 35;
-        let medal: string | undefined;
-        if (won && p.role === 'SABOTEUR' && !p.isContained) medal = 'Ghost Saboteur';
-        else if (won && p.team === 'CREW' && p.exposedForgeriesCount > 0) medal = 'Zero-Error Sleuth';
-        else if (p.emergencyMeetingUsed) medal = 'Emergency Caller';
-        else if (raw.groundTruthLog.some((e) => e.type === 'SHARD_SCANNED' && e.actorId === uid)) {
-          medal = 'Shard Hunter';
-        }
-        await this.eventStore.awardXp(uid, xpGain, medal);
-      }
-    }
+      });
+    room.syncQueue = next;
+    await next;
   }
 
   public dispose(): void {

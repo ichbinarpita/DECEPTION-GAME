@@ -29,6 +29,7 @@ export function CharacterStage3D({
   heroPose = null,
 }: CharacterStage3DProps) {
   const controllerRef = useRef<CharacterStageScene3D | null>(null);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const rafRef = useRef<number | null>(null);
   const latestRef = useRef({ accentColor, squad, dialogue });
   latestRef.current = { accentColor, squad, dialogue };
@@ -57,6 +58,8 @@ export function CharacterStage3D({
     return () => {
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
       controllerRef.current?.dispose();
+      rendererRef.current?.dispose();
+      rendererRef.current = null;
       controllerRef.current = null;
     };
   }, []);
@@ -89,7 +92,9 @@ export function CharacterStage3D({
       context: gl as unknown as WebGLRenderingContext,
       antialias: true,
     });
+    renderer.setPixelRatio(1);
     renderer.setSize(w, h, false);
+    rendererRef.current = renderer;
 
     const ctrl = new CharacterStageScene3D(mode, w / Math.max(1, h));
     ctrl.setAccentColor(latestRef.current.accentColor);

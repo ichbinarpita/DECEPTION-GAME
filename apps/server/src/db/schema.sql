@@ -53,9 +53,10 @@ CREATE TABLE IF NOT EXISTS matches (
 CREATE INDEX IF NOT EXISTS idx_matches_room ON matches(room_id);
 
 -- SERVER-ONLY during live match; exposed only on phase === 'ENDED' reveal & history
+-- user_id is VARCHAR(64) so both UUID human users and AI bot IDs (bot_xxxxxxxx) persist cleanly
 CREATE TABLE IF NOT EXISTS match_players (
   match_id UUID NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
-  user_id UUID NOT NULL REFERENCES users(id),
+  user_id VARCHAR(64) NOT NULL,
   role_id VARCHAR(32) NOT NULL,
   team VARCHAR(16) NOT NULL,
   final_contained BOOLEAN NOT NULL DEFAULT FALSE,
@@ -73,7 +74,7 @@ CREATE TABLE IF NOT EXISTS ground_truth_events (
   seq INTEGER NOT NULL,
   round SMALLINT NOT NULL,
   event_type VARCHAR(32) NOT NULL,
-  actor_id UUID NOT NULL,
+  actor_id VARCHAR(64) NOT NULL,
   room_id VARCHAR(16),
   door_id VARCHAR(8),
   meta_json JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -88,7 +89,7 @@ CREATE TABLE IF NOT EXISTS server_clues (
   match_id UUID NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
   source_event_id VARCHAR(64) NOT NULL,
   true_type VARCHAR(16) NOT NULL,
-  forged_by UUID,
+  forged_by VARCHAR(64),
   original_json JSONB NOT NULL DEFAULT '{}'::jsonb,
   projected_json JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -101,7 +102,7 @@ CREATE TABLE IF NOT EXISTS votes (
   id UUID PRIMARY KEY,
   match_id UUID NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
   round SMALLINT NOT NULL,
-  voter_id UUID NOT NULL,
+  voter_id VARCHAR(64) NOT NULL,
   target_id VARCHAR(64) NOT NULL,
   submitted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   CONSTRAINT uq_votes_match_round_voter UNIQUE (match_id, round, voter_id)
@@ -120,7 +121,7 @@ CREATE TABLE IF NOT EXISTS daily_cases (
 CREATE TABLE IF NOT EXISTS moderation_reports (
   id UUID PRIMARY KEY,
   reporter_id UUID NOT NULL REFERENCES users(id),
-  reported_user_id UUID NOT NULL REFERENCES users(id),
+  reported_user_id VARCHAR(64) NOT NULL,
   match_id UUID REFERENCES matches(id) ON DELETE SET NULL,
   category VARCHAR(32) NOT NULL,
   chat_excerpt TEXT,

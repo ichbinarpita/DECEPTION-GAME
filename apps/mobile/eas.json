@@ -10,12 +10,15 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_SERVER_URL": ""
+        "EXPO_PUBLIC_SERVER_URL": "https://deception-server-s5ol.onrender.com"
       }
     },
     "production": {
       "android": {
         "buildType": "app-bundle"
+      },
+      "env": {
+        "EXPO_PUBLIC_SERVER_URL": "https://deception-server-s5ol.onrender.com"
       }
     }
   }

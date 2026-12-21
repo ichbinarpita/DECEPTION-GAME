@@ -17,6 +17,10 @@ export function VirtualThumbstick({
   onMoveChange,
 }: VirtualThumbstickProps) {
   const maxRadius = size * 0.34;
+  const maxRadiusRef = useRef(maxRadius);
+  maxRadiusRef.current = maxRadius;
+  const onMoveRef = useRef(onMoveChange);
+  onMoveRef.current = onMoveChange;
   const [knob, setKnob] = useState({ x: 0, y: 0 });
 
   const panResponder = useRef(
@@ -24,24 +28,25 @@ export function VirtualThumbstick({
       onStartShouldSetPanResponder: () => true,
       onMoveShouldSetPanResponder: () => true,
       onPanResponderMove: (_evt, gesture) => {
+        const mr = maxRadiusRef.current;
         const dist = Math.hypot(gesture.dx, gesture.dy);
-        const clampedDist = Math.min(maxRadius, dist);
+        const clampedDist = Math.min(mr, dist);
         const angle = Math.atan2(gesture.dy, gesture.dx);
         const kx = Math.cos(angle) * clampedDist;
         const ky = Math.sin(angle) * clampedDist;
         setKnob({ x: kx, y: ky });
-        onMoveChange({
-          dx: maxRadius > 0 ? kx / maxRadius : 0,
-          dz: maxRadius > 0 ? ky / maxRadius : 0,
+        onMoveRef.current({
+          dx: mr > 0 ? kx / mr : 0,
+          dz: mr > 0 ? ky / mr : 0,
         });
       },
       onPanResponderRelease: () => {
         setKnob({ x: 0, y: 0 });
-        onMoveChange({ dx: 0, dz: 0 });
+        onMoveRef.current({ dx: 0, dz: 0 });
       },
       onPanResponderTerminate: () => {
         setKnob({ x: 0, y: 0 });
-        onMoveChange({ dx: 0, dz: 0 });
+        onMoveRef.current({ dx: 0, dz: 0 });
       },
     })
   ).current;

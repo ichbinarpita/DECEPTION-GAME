@@ -404,10 +404,16 @@ export function SettingsHub({ onClose, title = 'SETTINGS & CUSTOMIZATION' }: Set
             </Text>
             <Pressable
               style={[styles.outlineBtn, { borderColor: palette.glassBorder }]}
-              onPress={() => setServerUrl('http://localhost:3001')}
+              onPress={() => {
+                const envUrl =
+                  typeof process !== 'undefined'
+                    ? process.env?.EXPO_PUBLIC_SERVER_URL?.trim()
+                    : undefined;
+                setServerUrl(envUrl && envUrl.length > 0 ? envUrl : 'http://localhost:3001');
+              }}
             >
               <Text style={[styles.outlineBtnText, { color: palette.text }]}>
-                RESET SERVER URL TO LOCALHOST:3001
+                RESET SERVER URL TO DEFAULT
               </Text>
             </Pressable>
 

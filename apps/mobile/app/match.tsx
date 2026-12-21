@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -140,6 +140,7 @@ export default function MatchScreen() {
   });
   const [briefingOrbitActive, setBriefingOrbitActive] = useState(false);
   const [hudPttActive, setHudPttActive] = useState(false);
+  const hudPttHeldRef = useRef(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showEmoteWheel, setShowEmoteWheel] = useState(false);
   const [fpsValue, setFpsValue] = useState(60);
@@ -158,17 +159,21 @@ export default function MatchScreen() {
     return undefined;
   }, [snapshot?.phase]);
 
+  // Always silence ambient facility audio when leaving the match screen
+  useEffect(() => {
+    return () => setAmbientMood('OFF', true);
+  }, []);
+
   // Sprint 10B: Adaptive ambient facility audio (CALM vs TENSION on sabotage or final 15s Voting)
   useEffect(() => {
     if (!snapshot || snapshot.phase === 'ENDED' || snapshot.phase === 'LOBBY') {
       setAmbientMood('OFF', soundMuted);
-      return () => setAmbientMood('OFF', true);
+      return;
     }
     const sabNow = snapshot.activeSabotages.some((s) => s.endsAtMs > nowMs);
     const voteUrgent =
       snapshot.phase === 'VOTING' && snapshot.phaseEndsAtMs - nowMs <= 15_000;
     setAmbientMood(sabNow || voteUrgent ? 'TENSION' : 'CALM', soundMuted);
-    return undefined;
   }, [snapshot?.phase, snapshot?.activeSabotages, snapshot?.phaseEndsAtMs, soundMuted, nowMs]);
 
   useEffect(() => {
@@ -565,7 +570,15 @@ export default function MatchScreen() {
               onPressIn={
                 settings.micMode === 'HOLD'
                   ? async () => {
-                      if (await startVoiceRecording()) {
+                      hudPttHeldRef.current = true;
+                      const ok = await startVoiceRecording();
+                      if (!hudPttHeldRef.current) {
+                        if (ok) await stopVoiceRecording();
+                        setHudPttActive(false);
+                        sendVoiceState(false, false);
+                        return;
+                      }
+                      if (ok) {
                         setHudPttActive(true);
                         sendVoiceState(true, true);
                       }
@@ -575,6 +588,7 @@ export default function MatchScreen() {
               onPressOut={
                 settings.micMode === 'HOLD'
                   ? async () => {
+                      hudPttHeldRef.current = false;
                       if (!hudPttActive) return;
                       setHudPttActive(false);
                       sendVoiceState(false, false);
@@ -881,6 +895,9 @@ export default function MatchScreen() {
                   localPlayerId={snapshot.myState.playerId}
                   localDisplayName={myName}
                   localColor={myColor}
+                  localHeadgear={myPub?.headgear ?? selectedHeadgear}
+                  localVisorTint={myPub?.visorTint ?? selectedVisorTint}
+                  localPet={myPub?.pet ?? selectedPet}
                   graphicsQuality={settings.graphicsQuality}
                   reducedMotion={settings.reducedMotion}
                   pixelRatioCap={graphicsPixelRatioCap(settings.graphicsQuality)}
@@ -984,6 +1001,9 @@ export default function MatchScreen() {
                       localPlayerId={snapshot.myState.playerId}
                       localDisplayName={myName}
                       localColor={myColor}
+                      localHeadgear={myPub?.headgear ?? selectedHeadgear}
+                      localVisorTint={myPub?.visorTint ?? selectedVisorTint}
+                      localPet={myPub?.pet ?? selectedPet}
                       graphicsQuality={settings.graphicsQuality}
                       reducedMotion={settings.reducedMotion}
                       pixelRatioCap={graphicsPixelRatioCap(settings.graphicsQuality)}

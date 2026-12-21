@@ -408,24 +408,29 @@ export async function createDeceptionServer(
   });
 
   app.post('/auth/guest', async (req, res) => {
-    const parsed = GuestLoginSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({
-        error: 'VALIDATION_ERROR',
-        issues: parsed.error.flatten(),
+    try {
+      const parsed = GuestLoginSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          issues: parsed.error.flatten(),
+        });
+        return;
+      }
+      const user = await eventStore.createGuestUser(parsed.data.displayName);
+      const token = signGuestToken(user.id, user.displayName, jwtSecret);
+      res.status(201).json({
+        user: {
+          id: user.id,
+          displayName: user.displayName,
+          isGuest: user.isGuest,
+        },
+        token,
       });
-      return;
+    } catch (err) {
+      console.error('[/auth/guest] error:', err);
+      res.status(500).json({ error: 'INTERNAL_ERROR', message: 'Guest login failed' });
     }
-    const user = await eventStore.createGuestUser(parsed.data.displayName);
-    const token = signGuestToken(user.id, user.displayName, jwtSecret);
-    res.status(201).json({
-      user: {
-        id: user.id,
-        displayName: user.displayName,
-        isGuest: user.isGuest,
-      },
-      token,
-    });
   });
 
   app.post('/rooms', async (req, res) => {
@@ -804,78 +809,98 @@ export async function createDeceptionServer(
 
   // --- Daily 60-Second Solo Deduction Case ---
   app.get('/api/daily-case', async (req, res) => {
-    const dateParam =
-      typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
-        ? req.query.date
-        : getTodayUtcDate();
-    const { publicCase } = generateDailyCase(dateParam);
-    const stats = await eventStore.getDailyStats(dateParam);
-    res.json({ ...publicCase, stats });
+    try {
+      const dateParam =
+        typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
+          ? req.query.date
+          : getTodayUtcDate();
+      const { publicCase } = generateDailyCase(dateParam);
+      const stats = await eventStore.getDailyStats(dateParam);
+      res.json({ ...publicCase, stats });
+    } catch (err) {
+      console.error('[/api/daily-case] error:', err);
+      res.status(500).json({ error: 'INTERNAL_ERROR', message: 'Failed to load daily case' });
+    }
   });
 
   app.post('/api/daily-case/submit', async (req, res) => {
-    const parsed = DailyCaseSubmitSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
-      return;
-    }
-    const caseDate = parsed.data.caseDate ?? getTodayUtcDate();
-    const { solution } = generateDailyCase(caseDate);
-    const timedOut = parsed.data.elapsedSec > 60;
-    const correct = !timedOut && parsed.data.selectedSuspectId === solution.saboteurId;
-
-    // Optional Bearer userId for streak tracking
-    let userId = 'anonymous_daily';
-    const token = extractBearerToken(req);
-    if (token) {
-      try {
-        userId = verifyGuestToken(token, jwtSecret).sub;
-      } catch {
-        // Allow anonymous daily play even if token expired
+    try {
+      const parsed = DailyCaseSubmitSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
+        return;
       }
-    }
+      const caseDate = parsed.data.caseDate ?? getTodayUtcDate();
+      const { solution } = generateDailyCase(caseDate);
+      const timedOut = parsed.data.elapsedSec > 60;
+      const correct = !timedOut && parsed.data.selectedSuspectId === solution.saboteurId;
 
-    const { stats, streak } = await eventStore.recordDailyAttempt(caseDate, userId, correct);
-    res.json({
-      correct,
-      timedOut,
-      saboteurId: solution.saboteurId,
-      saboteurName: solution.saboteurName,
-      contradictionLogIds: solution.contradictionLogIds,
-      explanation: solution.explanation,
-      streak,
-      stats,
-    });
+      // Optional Bearer userId for streak tracking
+      let userId = 'anonymous_daily';
+      const token = extractBearerToken(req);
+      if (token) {
+        try {
+          userId = verifyGuestToken(token, jwtSecret).sub;
+        } catch {
+          // Allow anonymous daily play even if token expired
+        }
+      }
+
+      const { stats, streak } = await eventStore.recordDailyAttempt(caseDate, userId, correct);
+      res.json({
+        correct,
+        timedOut,
+        saboteurId: solution.saboteurId,
+        saboteurName: solution.saboteurName,
+        contradictionLogIds: solution.contradictionLogIds,
+        explanation: solution.explanation,
+        streak,
+        stats,
+      });
+    } catch (err) {
+      console.error('[/api/daily-case/submit] error:', err);
+      res.status(500).json({ error: 'INTERNAL_ERROR', message: 'Failed to submit daily case' });
+    }
   });
 
   // --- Profile & Stats ---
   app.get('/api/profile', async (req, res) => {
-    const auth = requireGuestAuth(req, res);
-    if (!auth) return;
-    const summary = await eventStore.getUserProfileSummary(auth.userId);
-    res.json({
-      user: auth,
-      ...summary,
-    });
+    try {
+      const auth = requireGuestAuth(req, res);
+      if (!auth) return;
+      const summary = await eventStore.getUserProfileSummary(auth.userId);
+      res.json({
+        user: auth,
+        ...summary,
+      });
+    } catch (err) {
+      console.error('[/api/profile] error:', err);
+      res.status(500).json({ error: 'INTERNAL_ERROR', message: 'Failed to load profile' });
+    }
   });
 
   // --- Trust & Safety Moderation Reports ---
   app.post('/api/moderation/report', async (req, res) => {
-    const auth = requireGuestAuth(req, res);
-    if (!auth) return;
-    const parsed = ModerationReportSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
-      return;
+    try {
+      const auth = requireGuestAuth(req, res);
+      if (!auth) return;
+      const parsed = ModerationReportSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'VALIDATION_ERROR', issues: parsed.error.flatten() });
+        return;
+      }
+      const saved = await eventStore.createModerationReport({
+        reporterId: auth.userId,
+        reportedUserId: parsed.data.reportedUserId,
+        matchId: parsed.data.matchId,
+        category: parsed.data.category,
+        chatExcerpt: parsed.data.chatExcerpt,
+      });
+      res.status(201).json({ reportId: saved.id, status: saved.status });
+    } catch (err) {
+      console.error('[/api/moderation/report] error:', err);
+      res.status(500).json({ error: 'INTERNAL_ERROR', message: 'Failed to submit report' });
     }
-    const saved = await eventStore.createModerationReport({
-      reporterId: auth.userId,
-      reportedUserId: parsed.data.reportedUserId,
-      matchId: parsed.data.matchId,
-      category: parsed.data.category,
-      chatExcerpt: parsed.data.chatExcerpt,
-    });
-    res.status(201).json({ reportId: saved.id, status: saved.status });
   });
 
   // --- Socket.IO Auth Handshake ---
@@ -992,7 +1017,9 @@ export async function createDeceptionServer(
         return;
       }
       if (!result.duplicate) {
-        void roomService.syncPersistence(room);
+        void roomService.syncPersistence(room).catch((err) => {
+          console.error('[socketServer] syncPersistence error:', err);
+        });
         handleRoomEvents(room, result.events);
       }
     };
@@ -1283,7 +1310,9 @@ export async function createDeceptionServer(
       try {
         const res = roomService.markReadyToVote(room.roomCode, session.userId);
         if (res.fastForwarded) {
-          void roomService.syncPersistence(room);
+          void roomService.syncPersistence(room).catch((err) => {
+          console.error('[socketServer] syncPersistence error:', err);
+        });
           handleRoomEvents(room, res.events);
         }
       } catch (err) {
@@ -1350,7 +1379,9 @@ export async function createDeceptionServer(
         Date.now()
       );
       if (res.events.length > 0) {
-        void roomService.syncPersistence(room);
+        void roomService.syncPersistence(room).catch((err) => {
+          console.error('[socketServer] syncPersistence error:', err);
+        });
         handleRoomEvents(room, res.events);
       }
     });
@@ -1409,7 +1440,9 @@ export async function createDeceptionServer(
         return;
       }
       if (!res.duplicate) {
-        void roomService.syncPersistence(room);
+        void roomService.syncPersistence(room).catch((err) => {
+          console.error('[socketServer] syncPersistence error:', err);
+        });
         handleRoomEvents(room, res.events);
         emitPositionsToRoom(room);
         for (const nearbyId of res.nearbyPlayerIds) {
@@ -1454,7 +1487,9 @@ export async function createDeceptionServer(
         return;
       }
       if (!res.duplicate) {
-        void roomService.syncPersistence(room);
+        void roomService.syncPersistence(room).catch((err) => {
+          console.error('[socketServer] syncPersistence error:', err);
+        });
         if (res.clue) {
           socket.emit('clue:received', res.clue);
         }
@@ -1531,7 +1566,9 @@ export async function createDeceptionServer(
         io.to(`room:${room.roomCode}`).emit('pinboard:links_updated', res.links);
       }
       if (res.events.length > 0) {
-        void roomService.syncPersistence(room);
+        void roomService.syncPersistence(room).catch((err) => {
+          console.error('[socketServer] syncPersistence error:', err);
+        });
         handleRoomEvents(room, res.events);
       }
     });

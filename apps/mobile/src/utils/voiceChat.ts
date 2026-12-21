@@ -82,13 +82,26 @@ export async function startVoiceRecording(): Promise<boolean> {
       }).catch(() => {});
     }
     if (ExpoAudio.AudioModule?.AudioRecorder) {
-      const preset = ExpoAudio.RecordingPresets?.LOW_QUALITY ?? {
-        extension: '.m4a',
-        sampleRate: 16000,
-        numberOfChannels: 1,
-        bitRate: 24000,
-      };
-      const rec = new ExpoAudio.AudioModule.AudioRecorder(preset);
+      // Pass flattened platform-ready AAC/M4A options so Android records valid audio/m4a
+      const recOpts =
+        Platform.OS === 'android'
+          ? {
+              extension: '.m4a',
+              sampleRate: 16000,
+              numberOfChannels: 1,
+              bitRate: 24000,
+              outputFormat: 'mpeg4',
+              audioEncoder: 'aac',
+            }
+          : {
+              extension: '.m4a',
+              sampleRate: 16000,
+              numberOfChannels: 1,
+              bitRate: 24000,
+              audioQuality: 64,
+              outputFormat: 'aac ',
+            };
+      const rec = new ExpoAudio.AudioModule.AudioRecorder(recOpts);
       await rec.prepareToRecordAsync?.();
       rec.record?.();
       nativeRecorder = rec;
@@ -140,6 +153,16 @@ export async function stopVoiceRecording(): Promise<VoiceClipPayload | null> {
       const rec = nativeRecorder;
       nativeRecorder = null;
       await rec.stop?.();
+      // Restore playback-only audio mode after releasing microphone
+      try {
+        const ExpoAudio = await import('expo-audio');
+        await ExpoAudio.setAudioModeAsync?.({
+          allowsRecording: false,
+          playsInSilentMode: true,
+        }).catch(() => {});
+      } catch {
+        // Ignore audio mode reset failure
+      }
       const uri = rec.uri;
       if (uri) {
         const fsMod = (await import('expo-file-system')) as unknown as {
@@ -198,26 +221,36 @@ export function playVoiceClip(
         const fsMod = (await import('expo-file-system')) as unknown as {
           File?: new (dir: unknown, name: string) => {
             uri: string;
-            write: (data: string, opts?: { encoding?: string }) => void;
+            write: (data: string, opts?: { encoding?: string }) => Promise<void> | void;
             delete?: () => void;
           };
           Paths?: { cache?: unknown };
         };
         const ExpoAudio = await import('expo-audio');
         if (fsMod.File && fsMod.Paths?.cache && typeof ExpoAudio.createAudioPlayer === 'function') {
-          const ext = clip.mimeType.includes('webm') ? 'webm' : 'm4a';
+          const ext = clip.mimeType.includes('webm')
+            ? 'webm'
+            : clip.mimeType.includes('3gp')
+            ? '3gp'
+            : 'm4a';
           const tempFile = new fsMod.File(
             fsMod.Paths.cache,
             `voice_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.${ext}`
           );
-          tempFile.write(clip.audioBase64, { encoding: 'base64' });
+          await tempFile.write(clip.audioBase64, { encoding: 'base64' });
           const p = ExpoAudio.createAudioPlayer({ uri: tempFile.uri }) as {
             volume?: number;
             play?: () => void;
+            remove?: () => void;
           };
           if ('volume' in p) p.volume = vol;
           p.play?.();
           setTimeout(() => {
+            try {
+              p.remove?.();
+            } catch {
+              // Ignore player release failure
+            }
             try {
               tempFile.delete?.();
             } catch {

@@ -47,6 +47,7 @@ let nativePlayers = new Map<
   { seekTo?: (s: number) => Promise<void>; play: () => void; volume?: number }
 >();
 let activeAmbientMood: AmbientMood = 'OFF';
+let ambientGen = 0;
 let webAmbientOsc: OscillatorNode | null = null;
 let webAmbientGain: GainNode | null = null;
 let nativeAmbientPlayer: {
@@ -107,11 +108,14 @@ async function playNativeAudio(cue: SoundCue, volume = 1.0): Promise<void> {
   try {
     const ExpoAudio = await import('expo-audio');
     if (!nativeAudioModeConfigured && typeof ExpoAudio.setAudioModeAsync === 'function') {
-      nativeAudioModeConfigured = true;
       await ExpoAudio.setAudioModeAsync({
-        playsInSilentMode: false,
+        playsInSilentMode: true,
         shouldPlayInBackground: false,
-      }).catch(() => {});
+      })
+        .then(() => {
+          nativeAudioModeConfigured = true;
+        })
+        .catch(() => {});
     }
 
     let player = nativePlayers.get(cue);
@@ -282,6 +286,7 @@ export function setAmbientMood(mood: AmbientMood, muted: boolean): void {
   const effective: AmbientMood = muted ? 'OFF' : mood;
   if (effective === activeAmbientMood) return;
   activeAmbientMood = effective;
+  const gen = ++ambientGen;
 
   if (Platform.OS !== 'web') {
     void (async () => {
@@ -291,6 +296,8 @@ export function setAmbientMood(mood: AmbientMood, muted: boolean): void {
         nativeAmbientPlayer = null;
         if (effective === 'OFF') return;
         const ExpoAudio = await import('expo-audio');
+        // Bail out if mood changed again while import was resolving
+        if (gen !== ambientGen) return;
         if (typeof ExpoAudio.createAudioPlayer !== 'function') return;
         const created = ExpoAudio.createAudioPlayer(NATIVE_AMBIENT_SOURCES[effective]) as {
           loop?: boolean;

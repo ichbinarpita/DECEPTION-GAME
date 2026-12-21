@@ -36,6 +36,7 @@ export interface StoredMatch {
   id: string;
   roomId: string;
   preset: ChaosPreset;
+  scenarioId?: string;
   startedAt: Date;
   endedAt?: Date;
   winningTeam?: Team;
@@ -487,6 +488,18 @@ export class PostgresEventStore implements EventStore {
     const schemaPath = resolveSchemaSqlPath();
     const sql = readFileSync(schemaPath, 'utf8');
     await this.pool.query(sql);
+    // Idempotent safety migration for already-provisioned DBs that still have UUID/FK columns
+    await this.pool.query(`
+      ALTER TABLE match_players DROP CONSTRAINT IF EXISTS match_players_user_id_fkey;
+      ALTER TABLE match_players ALTER COLUMN user_id TYPE VARCHAR(64) USING user_id::text;
+      ALTER TABLE ground_truth_events ALTER COLUMN actor_id TYPE VARCHAR(64) USING actor_id::text;
+      ALTER TABLE server_clues ALTER COLUMN forged_by TYPE VARCHAR(64) USING forged_by::text;
+      ALTER TABLE votes ALTER COLUMN voter_id TYPE VARCHAR(64) USING voter_id::text;
+      ALTER TABLE moderation_reports DROP CONSTRAINT IF EXISTS moderation_reports_reported_user_id_fkey;
+      ALTER TABLE moderation_reports ALTER COLUMN reported_user_id TYPE VARCHAR(64) USING reported_user_id::text;
+    `).catch(() => {
+      // Ignore if already VARCHAR(64) or restricted role
+    });
   }
 
   async createGuestUser(displayName: string): Promise<StoredUser> {
@@ -527,8 +540,14 @@ export class PostgresEventStore implements EventStore {
   async createMatch(match: StoredMatch, players: StoredMatchPlayer[]): Promise<void> {
     await this.pool.query(
       `INSERT INTO matches (id, room_id, scenario_id, preset, started_at)
-       VALUES ($1, $2, 'last_facility', $3, $4)`,
-      [match.id, match.roomId, match.preset, match.startedAt]
+       VALUES ($1, $2, $3, $4, $5)`,
+      [
+        match.id,
+        match.roomId,
+        match.scenarioId ?? 'LAST_FACILITY',
+        match.preset,
+        match.startedAt,
+      ]
     );
     for (const p of players) {
       await this.pool.query(
@@ -777,6 +796,27 @@ export class PostgresEventStore implements EventStore {
       });
     }
 
+    const profRes = await this.pool.query(
+      `SELECT xp, level, rank_title, medals_json, cosmetics_json
+       FROM profiles WHERE user_id = $1`,
+      [userId]
+    );
+    const profRow = profRes.rows[0] as
+      | {
+          xp: number;
+          level: number;
+          rank_title: string;
+          medals_json: string[] | null;
+          cosmetics_json: { headgear?: CosmeticHeadgearId; visorTint?: VisorTintId } | null;
+        }
+      | undefined;
+    const xp = Number(profRow?.xp ?? 0);
+    const rank = getRankForXp(xp);
+    const medals = Array.isArray(profRow?.medals_json) ? profRow.medals_json : [];
+    const unlocked = getUnlockedCosmetics(xp, 0);
+    const eqHg = profRow?.cosmetics_json?.headgear ?? 'NONE';
+    const eqVt = profRow?.cosmetics_json?.visorTint ?? 'CYAN';
+
     return {
       userId,
       matchesPlayed: res.rows.length,
@@ -786,15 +826,15 @@ export class PostgresEventStore implements EventStore {
       awardsEarned,
       recentMatches,
       dailyStreak: 0,
-      xp: 0,
-      level: 1,
-      rankTitle: 'Rookie',
-      nextXp: 200,
-      medals: [],
-      equippedHeadgear: 'NONE',
-      equippedVisorTint: 'CYAN',
-      unlockedHeadgear: ['NONE', 'FEDORA'],
-      unlockedVisorTints: ['CYAN', 'AMBER'],
+      xp,
+      level: rank.level,
+      rankTitle: rank.title,
+      nextXp: rank.nextXp,
+      medals,
+      equippedHeadgear: unlocked.headgear.includes(eqHg) ? eqHg : 'NONE',
+      equippedVisorTint: unlocked.visorTints.includes(eqVt) ? eqVt : 'CYAN',
+      unlockedHeadgear: unlocked.headgear,
+      unlockedVisorTints: unlocked.visorTints,
     };
   }
 
@@ -848,23 +888,39 @@ export class PostgresEventStore implements EventStore {
     const res = await this.pool.query(
       `SELECT u.id, u.display_name, COALESCE(p.xp, 0) AS xp, COALESCE(p.level, 1) AS level,
               COALESCE(p.rank_title, 'Rookie') AS rank_title,
-              COALESCE(jsonb_array_length(p.medals_json), 0) AS badge_count
+              COALESCE(jsonb_array_length(p.medals_json), 0) AS badge_count,
+              COALESCE(stats.matches_played, 0) AS matches_played,
+              COALESCE(stats.wins, 0) AS wins
        FROM users u
        LEFT JOIN profiles p ON p.user_id = u.id
-       ORDER BY xp DESC LIMIT $1`,
+       LEFT JOIN (
+         SELECT mp.user_id,
+                COUNT(*)::int AS matches_played,
+                SUM(CASE WHEN mp.result = 'WIN' THEN 1 ELSE 0 END)::int AS wins
+         FROM match_players mp
+         JOIN matches m ON m.id = mp.match_id
+         WHERE m.ended_at IS NOT NULL
+         GROUP BY mp.user_id
+       ) stats ON stats.user_id = u.id::text
+       ORDER BY xp DESC, wins DESC LIMIT $1`,
       [limit]
     );
-    return res.rows.map((r) => ({
-      userId: r.id as string,
-      displayName: r.display_name as string,
-      rankTitle: r.rank_title as string,
-      level: Number(r.level),
-      xp: Number(r.xp),
-      wins: 0,
-      matchesPlayed: 0,
-      winRate: 0,
-      unlockedBadgeCount: Number(r.badge_count),
-    }));
+    return res.rows.map((r) => {
+      const matchesPlayed = Number(r.matches_played ?? 0);
+      const wins = Number(r.wins ?? 0);
+      const winRate = matchesPlayed > 0 ? Math.round((wins / matchesPlayed) * 100) : 0;
+      return {
+        userId: r.id as string,
+        displayName: r.display_name as string,
+        rankTitle: r.rank_title as string,
+        level: Number(r.level),
+        xp: Number(r.xp),
+        wins,
+        matchesPlayed,
+        winRate,
+        unlockedBadgeCount: Number(r.badge_count),
+      };
+    });
   }
 
   async close(): Promise<void> {
