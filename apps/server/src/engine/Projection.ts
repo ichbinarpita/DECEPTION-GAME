@@ -154,6 +154,7 @@ export function projectForPlayer(
       : [...viewer.whisperTargetsAvailable],
     privateClues,
     assignedMissionIds: [...viewer.assignedMissionIds],
+    completedMissionIds: [...viewer.completedMissionIds],
   };
 
   if (viewer.team === 'SABOTEUR') {

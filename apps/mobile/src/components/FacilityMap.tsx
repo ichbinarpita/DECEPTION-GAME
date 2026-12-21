@@ -423,19 +423,25 @@ export function FacilityMap({
             Available Missions in {ROOM_META[currentRoom].label}
           </Text>
           <View style={styles.chipWrap}>
-            {roomMissions.map((mid) => (
-              <Pressable
-                key={mid}
-                style={styles.missionBtn}
-                onPress={() => onOpenMission(mid, currentRoom)}
-              >
-                <Text style={styles.missionBtnText}>
-                  {mid === 'CONTROL_CLOCK_CALIBRATION'
-                    ? '⏱ Calibrate Clocks'
-                    : `⚡ ${mid.replace(/_/g, ' ')}`}
-                </Text>
-              </Pressable>
-            ))}
+            {roomMissions.map((mid) => {
+              const isDone = (myState.completedMissionIds ?? []).includes(mid);
+              return (
+                <Pressable
+                  key={mid}
+                  disabled={isDone}
+                  style={[styles.missionBtn, isDone && styles.missionBtnDone]}
+                  onPress={() => onOpenMission(mid, currentRoom)}
+                >
+                  <Text style={[styles.missionBtnText, isDone && styles.missionBtnDoneText]}>
+                    {isDone
+                      ? `✓ ${mid.replace(/_/g, ' ')} (DONE)`
+                      : mid === 'CONTROL_CLOCK_CALIBRATION'
+                      ? '⏱ Calibrate Clocks'
+                      : `⚡ ${mid.replace(/_/g, ' ')}`}
+                  </Text>
+                </Pressable>
+              );
+            })}
           </View>
         </View>
       )}
@@ -577,6 +583,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
   },
   missionBtnText: { color: COLORS.emerald, fontWeight: '700', fontSize: 12 },
+  missionBtnDone: {
+    backgroundColor: 'rgba(51,65,85,0.35)',
+    borderColor: 'rgba(148,163,184,0.35)',
+    opacity: 0.65,
+  },
+  missionBtnDoneText: { color: COLORS.textMuted },
   sabBtn: {
     flexGrow: 1,
     minWidth: '45%',

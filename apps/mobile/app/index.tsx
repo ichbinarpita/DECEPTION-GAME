@@ -1,6 +1,7 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   PanResponder,
   Pressable,
   ScrollView,
@@ -35,6 +36,161 @@ import {
 import { HowToPlayModal } from '../src/components/HowToPlayModal';
 import { useMatchStore } from '../src/store/matchStore';
 import { COLORS, FONTS } from '../src/theme';
+
+type HomeModeId = 'ONLINE' | 'SOLO' | 'CREATE' | 'JOIN' | 'PUBLIC' | 'CASES';
+
+interface ModeCardProps {
+  selected: boolean;
+  primary?: boolean;
+  disabled?: boolean;
+  accentColor: string;
+  code: string;
+  icon: React.ReactNode;
+  title: string;
+  subtitle: string;
+  busy?: boolean;
+  onPress: () => void;
+}
+
+function ModeCard({
+  selected,
+  primary = false,
+  disabled = false,
+  accentColor,
+  code,
+  icon,
+  title,
+  subtitle,
+  busy = false,
+  onPress,
+}: ModeCardProps) {
+  const scaleAnim = useRef(new Animated.Value(1)).current;
+  const glowAnim = useRef(new Animated.Value(selected ? 1 : 0)).current;
+
+  useEffect(() => {
+    Animated.parallel([
+      Animated.timing(glowAnim, {
+        toValue: selected ? 1 : 0,
+        duration: 220,
+        useNativeDriver: false,
+      }),
+      selected
+        ? Animated.sequence([
+            Animated.spring(scaleAnim, {
+              toValue: 1.022,
+              speed: 28,
+              bounciness: 10,
+              useNativeDriver: true,
+            }),
+            Animated.spring(scaleAnim, {
+              toValue: 1,
+              speed: 20,
+              bounciness: 6,
+              useNativeDriver: true,
+            }),
+          ])
+        : Animated.spring(scaleAnim, {
+            toValue: 1,
+            speed: 24,
+            bounciness: 4,
+            useNativeDriver: true,
+          }),
+    ]).start();
+  }, [selected, glowAnim, scaleAnim]);
+
+  const handlePressIn = () => {
+    Animated.spring(scaleAnim, {
+      toValue: 0.96,
+      speed: 40,
+      bounciness: 0,
+      useNativeDriver: true,
+    }).start();
+  };
+
+  const handlePressOut = () => {
+    Animated.spring(scaleAnim, {
+      toValue: 1,
+      speed: 24,
+      bounciness: 8,
+      useNativeDriver: true,
+    }).start();
+  };
+
+  const sweepWidth = glowAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['0%', '100%'],
+  });
+
+  const activeBorder = primary ? COLORS.text : accentColor;
+
+  return (
+    <Animated.View style={{ transform: [{ scale: scaleAnim }] }}>
+      <Pressable
+        disabled={disabled}
+        onPressIn={handlePressIn}
+        onPressOut={handlePressOut}
+        onPress={onPress}
+        style={[
+          primary ? styles.menuPrimary : styles.menuItem,
+          !primary && { borderLeftColor: accentColor },
+          selected && {
+            borderColor: activeBorder,
+            borderWidth: 1.5,
+            borderLeftWidth: primary ? 1.5 : 5,
+            backgroundColor: primary ? '#F04553' : 'rgba(255,255,255,0.08)',
+            shadowColor: activeBorder,
+            shadowOffset: { width: 0, height: 0 },
+            shadowOpacity: 0.55,
+            shadowRadius: 10,
+            elevation: 6,
+          },
+          disabled && styles.disabled,
+        ]}
+      >
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.modeSweep,
+            {
+              width: sweepWidth,
+              backgroundColor: primary ? 'rgba(255,255,255,0.16)' : `${accentColor}1E`,
+            },
+          ]}
+        />
+        {busy ? (
+          <ActivityIndicator color={COLORS.text} />
+        ) : (
+          <>
+            {icon}
+            <View style={{ flex: 1 }}>
+              <Text style={primary ? styles.menuPrimaryTitle : styles.menuTitle}>
+                {title}
+              </Text>
+              <Text style={styles.menuSub}>{subtitle}</Text>
+            </View>
+            {selected ? (
+              <View
+                style={[
+                  styles.selectedBadge,
+                  {
+                    borderColor: activeBorder,
+                    backgroundColor: primary ? 'rgba(10,11,13,0.35)' : `${accentColor}26`,
+                  },
+                ]}
+              >
+                <Text style={[styles.selectedBadgeText, { color: activeBorder }]}>
+                  ✓ SELECTED
+                </Text>
+              </View>
+            ) : (
+              <Text style={styles.menuArrow}>{code}</Text>
+            )}
+          </>
+        )}
+      </Pressable>
+    </Animated.View>
+  );
+}
 
 export default function HomeScreen() {
   const router = useRouter();
@@ -77,6 +233,7 @@ export default function HomeScreen() {
   const [showHowToPlay, setShowHowToPlay] = useState(false);
   const [showPublicLobbies, setShowPublicLobbies] = useState(false);
   const [showJoinBox, setShowJoinBox] = useState(false);
+  const [selectedMode, setSelectedMode] = useState<HomeModeId | null>(null);
   const [heroYawDelta, setHeroYawDelta] = useState(0);
   const [heroPose, setHeroPose] = useState<'IDLE' | 'VICTORY' | 'TALK' | 'SMUG' | 'ACCUSE' | 'DEFEND' | null>(null);
 
@@ -129,17 +286,28 @@ export default function HomeScreen() {
     return loginGuest(displayName);
   };
 
+  const pauseForSelection = () =>
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, 220);
+    });
+
   const handleQuickPlay = async () => {
+    setSelectedMode('ONLINE');
+    await pauseForSelection();
     if (!(await ensureSignedIn())) return;
     if (await quickPlay(soloSize, soloDifficulty, true)) router.push('/lobby');
   };
 
   const handlePlaySolo = async () => {
+    setSelectedMode('SOLO');
+    await pauseForSelection();
     if (!(await ensureSignedIn())) return;
     if (await startSoloMatch(soloSize, soloDifficulty, 'STANDARD')) router.push('/match');
   };
 
   const handleCreate = async () => {
+    setSelectedMode('CREATE');
+    await pauseForSelection();
     if (!(await ensureSignedIn())) return;
     if (await createRoom('STANDARD')) router.push('/lobby');
   };
@@ -263,22 +431,30 @@ export default function HomeScreen() {
           {([4, 6] as const).map((sz) => (
             <Pressable
               key={sz}
-              style={[styles.cfgChip, soloSize === sz && styles.cfgChipActive]}
+              style={({ pressed }) => [
+                styles.cfgChip,
+                soloSize === sz && styles.cfgChipActive,
+                pressed && { transform: [{ scale: 0.94 }] },
+              ]}
               onPress={() => setSoloSize(sz)}
             >
               <Text style={[styles.cfgText, soloSize === sz && { color: COLORS.amber }]}>
-                {sz}-AGENT
+                {soloSize === sz ? `● ${sz}-AGENT` : `${sz}-AGENT`}
               </Text>
             </Pressable>
           ))}
           {(['CASUAL', 'SHARP'] as const).map((diff) => (
             <Pressable
               key={diff}
-              style={[styles.cfgChip, soloDifficulty === diff && styles.cfgChipActive]}
+              style={({ pressed }) => [
+                styles.cfgChip,
+                soloDifficulty === diff && styles.cfgChipActive,
+                pressed && { transform: [{ scale: 0.94 }] },
+              ]}
               onPress={() => setSoloDifficulty(diff)}
             >
               <Text style={[styles.cfgText, soloDifficulty === diff && { color: COLORS.amber }]}>
-                {diff}
+                {soloDifficulty === diff ? `● ${diff}` : diff}
               </Text>
             </Pressable>
           ))}
@@ -286,62 +462,56 @@ export default function HomeScreen() {
 
         {/* Stacked Console-Style Primary / Secondary Menu Triggers */}
         <View style={styles.menuStack}>
-          <Pressable
+          <ModeCard
+            primary
+            selected={selectedMode === 'ONLINE'}
             disabled={loading}
-            style={[styles.menuPrimary, loading && styles.disabled]}
+            busy={loading && selectedMode === 'ONLINE'}
+            accentColor={COLORS.crimson}
+            code="01"
+            icon={<IconRadar size={18} color={COLORS.text} />}
+            title="PLAY ONLINE"
+            subtitle="PUBLIC MATCHMAKING · AUTO-FILL AI"
             onPress={handleQuickPlay}
-          >
-            {loading ? (
-              <ActivityIndicator color={COLORS.text} />
-            ) : (
-              <>
-                <IconRadar size={18} color={COLORS.text} />
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.menuPrimaryTitle}>PLAY ONLINE</Text>
-                  <Text style={styles.menuSub}>PUBLIC MATCHMAKING · AUTO-FILL AI</Text>
-                </View>
-                <Text style={styles.menuArrow}>01</Text>
-              </>
-            )}
-          </Pressable>
+          />
 
-          <Pressable
+          <ModeCard
+            selected={selectedMode === 'SOLO'}
             disabled={loading}
-            style={[styles.menuItem, { borderLeftColor: COLORS.amber }]}
+            busy={loading && selectedMode === 'SOLO'}
+            accentColor={COLORS.amber}
+            code="02"
+            icon={<IconBot size={17} color={COLORS.amber} />}
+            title="SOLO MISSION"
+            subtitle={`1P VS ${soloSize - 1} TACTICAL AI OPERATIVES`}
             onPress={handlePlaySolo}
-          >
-            <IconBot size={17} color={COLORS.amber} />
-            <View style={{ flex: 1 }}>
-              <Text style={styles.menuTitle}>SOLO MISSION</Text>
-              <Text style={styles.menuSub}>1P VS {soloSize - 1} TACTICAL AI OPERATIVES</Text>
-            </View>
-            <Text style={styles.menuArrow}>02</Text>
-          </Pressable>
+          />
 
-          <Pressable
+          <ModeCard
+            selected={selectedMode === 'CREATE'}
             disabled={loading}
-            style={[styles.menuItem, { borderLeftColor: COLORS.emerald }]}
+            busy={loading && selectedMode === 'CREATE'}
+            accentColor={COLORS.emerald}
+            code="03"
+            icon={<IconUsers size={17} color={COLORS.emerald} />}
+            title="CREATE PRIVATE ROOM"
+            subtitle="2P / 3P / 4P+ · CUSTOM MAP & WILDCARDS"
             onPress={handleCreate}
-          >
-            <IconUsers size={17} color={COLORS.emerald} />
-            <View style={{ flex: 1 }}>
-              <Text style={styles.menuTitle}>CREATE PRIVATE ROOM</Text>
-              <Text style={styles.menuSub}>2P / 3P / 4P+ · CUSTOM MAP & WILDCARDS</Text>
-            </View>
-            <Text style={styles.menuArrow}>03</Text>
-          </Pressable>
+          />
 
-          <Pressable
-            style={[styles.menuItem, { borderLeftColor: COLORS.textMuted }]}
-            onPress={() => setShowJoinBox((v) => !v)}
-          >
-            <IconKey size={17} color={COLORS.textMuted} />
-            <View style={{ flex: 1 }}>
-              <Text style={styles.menuTitle}>JOIN VIA ROOM CODE</Text>
-              <Text style={styles.menuSub}>6-CHARACTER ACCESS KEY</Text>
-            </View>
-            <Text style={styles.menuArrow}>04</Text>
-          </Pressable>
+          <ModeCard
+            selected={showJoinBox || selectedMode === 'JOIN'}
+            accentColor={COLORS.cyan}
+            code="04"
+            icon={<IconKey size={17} color={showJoinBox ? COLORS.cyan : COLORS.textMuted} />}
+            title="JOIN VIA ROOM CODE"
+            subtitle="6-CHARACTER ACCESS KEY"
+            onPress={() => {
+              const next = !showJoinBox;
+              setShowJoinBox(next);
+              setSelectedMode(next ? 'JOIN' : null);
+            }}
+          />
 
           {showJoinBox && (
             <View style={styles.joinDrawer}>
@@ -367,20 +537,20 @@ export default function HomeScreen() {
             </View>
           )}
 
-          <Pressable
-            style={[styles.menuItem, { borderLeftColor: COLORS.textMuted }]}
+          <ModeCard
+            selected={showPublicLobbies || selectedMode === 'PUBLIC'}
+            accentColor={COLORS.emerald}
+            code="05"
+            icon={<IconEye size={17} color={COLORS.emerald} />}
+            title="PUBLIC LOBBY BROWSER"
+            subtitle="INSPECT OPEN OPERATIONS"
             onPress={async () => {
-              setShowPublicLobbies((v) => !v);
-              await fetchPublicRooms();
+              const next = !showPublicLobbies;
+              setShowPublicLobbies(next);
+              setSelectedMode(next ? 'PUBLIC' : null);
+              if (next) await fetchPublicRooms();
             }}
-          >
-            <IconEye size={17} color={COLORS.emerald} />
-            <View style={{ flex: 1 }}>
-              <Text style={styles.menuTitle}>PUBLIC LOBBY BROWSER</Text>
-              <Text style={styles.menuSub}>INSPECT OPEN OPERATIONS</Text>
-            </View>
-            <Text style={styles.menuArrow}>05</Text>
-          </Pressable>
+          />
 
           {showPublicLobbies && (
             <View style={styles.panel}>
@@ -418,17 +588,18 @@ export default function HomeScreen() {
             </View>
           )}
 
-          <Pressable
-            style={[styles.menuItem, { borderLeftColor: COLORS.amber }]}
-            onPress={() => setShowDailyCase(true)}
-          >
-            <IconShield size={17} color={COLORS.amber} />
-            <View style={{ flex: 1 }}>
-              <Text style={styles.menuTitle}>DAILY 60S CASE</Text>
-              <Text style={styles.menuSub}>SOLO DEDUCTION · STREAK: {dailyStreak}</Text>
-            </View>
-            <Text style={styles.menuArrow}>06</Text>
-          </Pressable>
+          <ModeCard
+            selected={showDailyCase || selectedMode === 'CASES'}
+            accentColor={COLORS.amber}
+            code="06"
+            icon={<IconShield size={17} color={COLORS.amber} />}
+            title="DAILY 60S CASE"
+            subtitle={`SOLO DEDUCTION · STREAK: ${dailyStreak}`}
+            onPress={() => {
+              setSelectedMode('CASES');
+              setShowDailyCase(true);
+            }}
+          />
         </View>
 
         {/* Bottom Dossier Links */}
@@ -448,7 +619,10 @@ export default function HomeScreen() {
         <DailyCaseModal
           visible={showDailyCase}
           colorblindMode={colorblindMode}
-          onClose={() => setShowDailyCase(false)}
+          onClose={() => {
+            setShowDailyCase(false);
+            setSelectedMode((prev) => (prev === 'CASES' ? null : prev));
+          }}
           onFetchCase={fetchDailyCase}
           onSubmitCase={submitDailyCase}
         />
@@ -572,9 +746,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
     backgroundColor: COLORS.crimson,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.12)',
     borderRadius: 3,
     paddingVertical: 14,
     paddingHorizontal: 14,
+    overflow: 'hidden',
+    position: 'relative',
   },
   menuPrimaryTitle: { color: COLORS.text, fontSize: 17, fontFamily: FONTS.display, fontWeight: '800', letterSpacing: 2 },
   menuItem: {
@@ -588,6 +766,26 @@ const styles = StyleSheet.create({
     borderRadius: 2,
     paddingVertical: 11,
     paddingHorizontal: 13,
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  modeSweep: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    bottom: 0,
+  },
+  selectedBadge: {
+    borderWidth: 1,
+    borderRadius: 2,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+  },
+  selectedBadgeText: {
+    fontSize: 8.5,
+    fontFamily: FONTS.mono,
+    fontWeight: '800',
+    letterSpacing: 0.9,
   },
   menuTitle: { color: COLORS.text, fontSize: 15, fontFamily: FONTS.display, fontWeight: '700', letterSpacing: 1.5 },
   menuSub: { color: COLORS.textMuted, fontSize: 9.5, fontFamily: FONTS.mono, letterSpacing: 0.6 },

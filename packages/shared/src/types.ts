@@ -272,6 +272,7 @@ export interface ClientMatchSnapshot {
     whisperTargetsAvailable: string[]; // Players met in-room >= 4s this round
     privateClues: ClueCard[];
     assignedMissionIds: string[];
+    completedMissionIds: string[];
   };
   publicPlayers: Array<{
     playerId: string;

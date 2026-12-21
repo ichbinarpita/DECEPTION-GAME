@@ -84,7 +84,8 @@ export function CharacterStage3D({
       lastMs = now;
       const cw = container.clientWidth || width;
       const ch = container.clientHeight || h;
-      if (canvas.width !== Math.floor(cw * renderer.getPixelRatio())) {
+      const dpr = renderer.getPixelRatio();
+      if (canvas.width !== Math.floor(cw * dpr) || canvas.height !== Math.floor(ch * dpr)) {
         renderer.setSize(cw, ch, false);
         ctrl.resize(cw, ch);
       }

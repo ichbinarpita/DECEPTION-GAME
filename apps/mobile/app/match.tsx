@@ -235,6 +235,8 @@ export default function MatchScreen() {
   const myName = myPub?.displayName ?? user?.displayName ?? 'You';
   const isSab = snapshot.myState.team === 'SABOTEUR' && !snapshot.myState.isContained;
   const mapLayout3d = getMapLayout3D(snapshot.mapId);
+  const completedMissionIds = snapshot.myState.completedMissionIds ?? [];
+  const completedMissionSet = new Set(completedMissionIds);
   const roomFallbackCenter = mapLayout3d.rooms[snapshot.myState.currentRoom]?.center ?? { x: 0, z: 0 };
   const radarPos = localPos ?? roomFallbackCenter;
   const ventReady = nowMs >= snapshot.myState.ventCooldownEndsAtMs;
@@ -268,6 +270,7 @@ export default function MatchScreen() {
           fullScreen
           soundMuted={soundMuted}
           assignedMissionIds={snapshot.myState.assignedMissionIds}
+          completedMissionIds={completedMissionIds}
           positions={arenaPositions}
           lockedRooms={lockedRooms}
           blackoutActive={blackoutActive}
@@ -672,20 +675,24 @@ export default function MatchScreen() {
               </View>
             )}
 
-          {!watchingCctvRoom && !snapshot.myState.isContained && nearbyTerminal && (
-            <Pressable
-              style={[styles.useTerminalBtn, { flexDirection: 'row', alignItems: 'center', gap: 5 }]}
-              onPress={() =>
-                setActiveMission({
-                  missionId: nearbyTerminal.missionId,
-                  room: nearbyTerminal.roomId,
-                })
-              }
-            >
-              <IconTerminal size={13} color="#0A0B0D" />
-              <Text style={styles.useTerminalText}>USE TERMINAL</Text>
-            </Pressable>
-          )}
+          {!watchingCctvRoom &&
+            !snapshot.myState.isContained &&
+            nearbyTerminal &&
+            !completedMissionSet.has(nearbyTerminal.missionId) && (
+              <Pressable
+                style={[styles.useTerminalBtn, { flexDirection: 'row', alignItems: 'center', gap: 5 }]}
+                onPress={() => {
+                  if (completedMissionSet.has(nearbyTerminal.missionId)) return;
+                  setActiveMission({
+                    missionId: nearbyTerminal.missionId,
+                    room: nearbyTerminal.roomId,
+                  });
+                }}
+              >
+                <IconTerminal size={13} color="#0A0B0D" />
+                <Text style={styles.useTerminalText}>USE TERMINAL</Text>
+              </Pressable>
+            )}
 
           {isSab && (
             <View style={{ flexDirection: 'row', gap: 6 }}>
@@ -754,7 +761,11 @@ export default function MatchScreen() {
           room={activeMission?.room ?? snapshot.myState.currentRoom}
           soundMuted={soundMuted}
           onClose={() => setActiveMission(null)}
-          onSubmit={submitTask}
+          onSubmit={(missionId, solutionHash, elapsedMs) => {
+            submitTask(missionId, solutionHash, elapsedMs);
+            setActiveMission(null);
+            setNearbyTerminal((prev) => (prev?.missionId === missionId ? null : prev));
+          }}
         />
 
         {showSettingsModal && (
@@ -926,7 +937,10 @@ export default function MatchScreen() {
               snapshot={snapshot}
               colorblindMode={colorblindMode}
               onMove={moveToRoom}
-              onOpenMission={(missionId, room) => setActiveMission({ missionId, room })}
+              onOpenMission={(missionId, room) => {
+                if (completedMissionSet.has(missionId)) return;
+                setActiveMission({ missionId, room });
+              }}
               onSabotage={triggerSabotage}
               onDiagnosticPing={triggerDiagnosticPing}
             />
@@ -1077,7 +1091,11 @@ export default function MatchScreen() {
           room={activeMission?.room ?? snapshot.myState.currentRoom}
           soundMuted={soundMuted}
           onClose={() => setActiveMission(null)}
-          onSubmit={submitTask}
+          onSubmit={(missionId, solutionHash, elapsedMs) => {
+            submitTask(missionId, solutionHash, elapsedMs);
+            setActiveMission(null);
+            setNearbyTerminal((prev) => (prev?.missionId === missionId ? null : prev));
+          }}
         />
       </View>
     </SafeAreaView>
@@ -1267,7 +1285,8 @@ const styles = StyleSheet.create({
   floatingActions: {
     position: 'absolute',
     bottom: 24,
-    right: 16,
+    right: 12,
+    maxWidth: '56%',
     gap: 8,
     alignItems: 'flex-end',
   },

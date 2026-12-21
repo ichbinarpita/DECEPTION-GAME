@@ -65,6 +65,7 @@ export function MissionModal({
 
   // Visual juice: red shake on wrong tap, green circuit flash on completion
   const shakeX = useRef(new Animated.Value(0)).current;
+  const submittedRef = useRef(false);
   const [flashState, setFlashState] = useState<'NONE' | 'ERROR' | 'SUCCESS'>('NONE');
 
   const triggerErrorShake = () => {
@@ -81,6 +82,8 @@ export function MissionModal({
 
   useEffect(() => {
     if (!visible) return;
+    submittedRef.current = false;
+    setFlashState('NONE');
     setOpenedAtMs(Date.now());
     setRemainingSec(12);
     setNextBreaker(1);
@@ -99,7 +102,8 @@ export function MissionModal({
   }, [visible, missionId]);
 
   const finishMission = (token: string) => {
-    if (!missionId) return;
+    if (!missionId || submittedRef.current) return;
+    submittedRef.current = true;
     setFlashState('SUCCESS');
     // Enforce >= 1600ms realistic human time so anti-cheat accepts valid manual clears
     const rawElapsed = Date.now() - openedAtMs;

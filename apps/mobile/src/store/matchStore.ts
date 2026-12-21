@@ -1200,6 +1200,22 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
     },
 
     submitTask: (missionId, solutionHash, elapsedMs) => {
+      const cur = get().snapshot;
+      if (cur?.myState.completedMissionIds?.includes(missionId)) {
+        return;
+      }
+      if (cur) {
+        const nextCompleted = [...(cur.myState.completedMissionIds ?? []), missionId];
+        set({
+          snapshot: {
+            ...cur,
+            myState: {
+              ...cur.myState,
+              completedMissionIds: nextCompleted,
+            },
+          },
+        });
+      }
       playFeedback('missionSuccess', get().soundMuted);
       activeSocket?.emit('action:task_submit', {
         clientActionId: generateActionId(),
@@ -1207,7 +1223,7 @@ export const useMatchStore = create<MatchStoreState>((set, get) => {
         solutionHash,
         elapsedMs,
       });
-      showAlert(`Mission submitted: ${missionId.replace(/_/g, ' ')}`);
+      showAlert(`Mission completed: ${missionId.replace(/_/g, ' ')}`);
     },
 
     triggerSabotage: (kind, targetRoom) => {

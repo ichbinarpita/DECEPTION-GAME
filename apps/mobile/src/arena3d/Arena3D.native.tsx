@@ -44,6 +44,7 @@ export interface Arena3DProps {
   fullScreen?: boolean;
   soundMuted?: boolean;
   assignedMissionIds?: string[];
+  completedMissionIds?: string[];
   positions: ArenaPlayerPosition[];
   lockedRooms: RoomId[];
   blackoutActive: boolean;
@@ -91,6 +92,7 @@ export function Arena3D({
   fullScreen = false,
   soundMuted = false,
   assignedMissionIds = [],
+  completedMissionIds = [],
   positions,
   lockedRooms,
   blackoutActive,
@@ -162,6 +164,7 @@ export function Arena3D({
     localContained,
     soundMuted,
     assignedMissionIds,
+    completedMissionIds,
     onPositionSend,
     onNearbyTerminalChange,
     onNextTaskChange,
@@ -176,6 +179,7 @@ export function Arena3D({
     localContained,
     soundMuted,
     assignedMissionIds,
+    completedMissionIds,
     onPositionSend,
     onNearbyTerminalChange,
     onNextTaskChange,
@@ -283,7 +287,8 @@ export function Arena3D({
             props.blackoutActive,
             props.localContained,
             props.assignedMissionIds,
-            props.driftActive
+            props.driftActive,
+            props.completedMissionIds
           );
 
           renderer.render(controller.scene, controller.camera);

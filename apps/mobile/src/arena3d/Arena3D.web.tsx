@@ -43,6 +43,7 @@ export interface Arena3DProps {
   fullScreen?: boolean;
   soundMuted?: boolean;
   assignedMissionIds?: string[];
+  completedMissionIds?: string[];
   positions: ArenaPlayerPosition[];
   lockedRooms: RoomId[];
   blackoutActive: boolean;
@@ -91,6 +92,7 @@ export function Arena3D({
   fullScreen = false,
   soundMuted = false,
   assignedMissionIds = [],
+  completedMissionIds = [],
   positions,
   lockedRooms,
   blackoutActive,
@@ -157,6 +159,7 @@ export function Arena3D({
     localContained,
     soundMuted,
     assignedMissionIds,
+    completedMissionIds,
     onPositionSend,
     onNearbyTerminalChange,
     onNextTaskChange,
@@ -171,6 +174,7 @@ export function Arena3D({
     localContained,
     soundMuted,
     assignedMissionIds,
+    completedMissionIds,
     onPositionSend,
     onNearbyTerminalChange,
     onNextTaskChange,
@@ -244,7 +248,8 @@ export function Arena3D({
 
       const w = container.clientWidth || width;
       const h = container.clientHeight || height;
-      if (canvas.width !== Math.floor(w * renderer.getPixelRatio())) {
+      const dpr = renderer.getPixelRatio();
+      if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
         renderer.setSize(w, h, false);
         controller.resize(w, h);
       }
@@ -264,7 +269,8 @@ export function Arena3D({
         props.blackoutActive,
         props.localContained,
         props.assignedMissionIds,
-        props.driftActive
+        props.driftActive,
+        props.completedMissionIds
       );
       renderer.render(controller.scene, controller.camera);
       frameCount += 1;
@@ -338,7 +344,9 @@ export function Arena3D({
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    minHeight: 310,
+    width: '100%',
+    height: '100%',
+    minHeight: 380,
     borderRadius: 14,
     overflow: 'hidden',
     backgroundColor: '#060A13',
@@ -347,5 +355,5 @@ const styles = StyleSheet.create({
     minHeight: 0,
     borderRadius: 0,
   },
-  canvasHost: { flex: 1 },
+  canvasHost: { flex: 1, width: '100%', height: '100%' },
 });

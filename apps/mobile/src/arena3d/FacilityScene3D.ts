@@ -9,6 +9,7 @@ import {
   isNearCctvConsole3D,
   isNearEmergencyButton3D,
   isNearTechDesk3D,
+  pointInRect,
   resolveSlidePosition3D,
   type ArenaPlayerPosition,
   type CompanionPetId,
@@ -97,7 +98,46 @@ interface TerminalVisual {
   missionId: string;
   beacon: THREE.Mesh;
   ring: THREE.Mesh;
+  halo: THREE.Mesh;
   baseColor: string;
+}
+
+function computeAdaptiveFov(aspect: number): number {
+  if (!Number.isFinite(aspect) || aspect <= 0) return 68;
+  const clamped = Math.max(0.4, Math.min(2.2, aspect));
+  // Widen vertical FOV on portrait/mobile screens so horizontal view angle stays generous
+  if (clamped < 1) {
+    return Math.min(82, 56 + (1 - clamped) * 44);
+  }
+  return 56;
+}
+
+function getClosedWallSegments(
+  start: number,
+  end: number,
+  isWallAt: (pos: number) => boolean
+): Array<[number, number]> {
+  const step = 0.25;
+  const segments: Array<[number, number]> = [];
+  let inWall = false;
+  let segStart = start;
+  for (let p = start; p < end - 0.01; p += step) {
+    const mid = Math.min(end, p + step * 0.5);
+    const shouldBuild = isWallAt(mid);
+    if (shouldBuild && !inWall) {
+      inWall = true;
+      segStart = p;
+    } else if (!shouldBuild && inWall) {
+      inWall = false;
+      if (p - segStart >= 0.35) {
+        segments.push([segStart, p]);
+      }
+    }
+  }
+  if (inWall && end - segStart >= 0.35) {
+    segments.push([segStart, end]);
+  }
+  return segments;
 }
 
 interface FlickerFixture {
@@ -194,68 +234,156 @@ function addFloorSlab(
   }
 }
 
-function addLowRoomWalls(
+function addCutawayWallsForRect(
   parent: THREE.Group,
   rect: FloorRect,
-  textures: ProceduralTexturePack,
+  allWalkableRects: readonly FloorRect[],
+  wallMat: THREE.MeshStandardMaterial,
+  capMat: THREE.MeshStandardMaterial,
+  trimColor: string,
   aoMat: THREE.MeshBasicMaterial,
-  skipNorthCurb = false
+  options: {
+    isCorridor?: boolean;
+    lowNorth?: boolean;
+    lowEast?: boolean;
+  } = {}
 ): void {
-  const wallMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#64748B'),
-    roughness: 1.0,
-    metalness: 0.56,
-    map: textures.bulkheadWall,
-    normalMap: textures.bulkheadWallNormal,
-    normalScale: new THREE.Vector2(0.95, 0.95),
-    roughnessMap: textures.bulkheadWallRoughness,
-  });
+  const { isCorridor = false, lowNorth = false, lowEast = false } = options;
   const w = rect.maxX - rect.minX;
   const d = rect.maxZ - rect.minZ;
   const cx = (rect.minX + rect.maxX) / 2;
   const cz = (rect.minZ + rect.maxZ) / 2;
-  const h = 0.88;
   const t = 0.26;
+  const capH = 0.1;
+  const trimMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(trimColor),
+    emissive: new THREE.Color(trimColor),
+    emissiveIntensity: isCorridor ? 0.38 : 0.72,
+    roughness: 0.3,
+    metalness: 0.5,
+  });
 
-  // Corner pillars with soft AO collars at base
-  const pillarGeo = new THREE.BoxGeometry(t * 2, h * 1.55, t * 2);
-  const corners: Array<[number, number]> = [
-    [rect.minX, rect.minZ],
-    [rect.maxX, rect.minZ],
-    [rect.minX, rect.maxZ],
-    [rect.maxX, rect.maxZ],
-  ];
-  for (const [px, pz] of corners) {
-    const p = new THREE.Mesh(pillarGeo, wallMat);
-    p.position.set(px, (h * 1.55) / 2, pz);
-    p.castShadow = true;
-    p.receiveShadow = true;
-    parent.add(p);
-    addContactShadowDisc(parent, px, pz, 0.55, 0.55, 0.36);
+  const isExterior = (x: number, z: number): boolean =>
+    !allWalkableRects.some((r) => pointInRect(x, z, r, 0.01));
+
+  const placeHorizontalSegment = (
+    x0: number,
+    x1: number,
+    edgeZ: number,
+    outDirZ: -1 | 1,
+    height: number
+  ) => {
+    const len = x1 - x0;
+    const midX = (x0 + x1) / 2;
+    const wallZ = edgeZ + outDirZ * (t / 2);
+
+    const wall = new THREE.Mesh(new THREE.BoxGeometry(len + t * 0.6, height, t), wallMat);
+    wall.position.set(midX, height / 2, wallZ);
+    wall.castShadow = true;
+    wall.receiveShadow = true;
+    parent.add(wall);
+
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(len + t * 0.8, capH, t + 0.08), capMat);
+    cap.position.set(midX, height + capH / 2, wallZ);
+    cap.receiveShadow = true;
+    parent.add(cap);
+
+    const baseStrip = new THREE.Mesh(
+      new THREE.BoxGeometry(len + 0.04, 0.1, 0.05),
+      trimMat
+    );
+    baseStrip.position.set(midX, 0.08, edgeZ - outDirZ * 0.02);
+    parent.add(baseStrip);
+
+    const ao = new THREE.Mesh(new THREE.PlaneGeometry(len, 0.52), aoMat);
+    ao.rotation.x = -Math.PI / 2;
+    ao.position.set(midX, 0.011, edgeZ - outDirZ * 0.26);
+    parent.add(ao);
+  };
+
+  const placeVerticalSegment = (
+    z0: number,
+    z1: number,
+    edgeX: number,
+    outDirX: -1 | 1,
+    height: number
+  ) => {
+    const len = z1 - z0;
+    const midZ = (z0 + z1) / 2;
+    const wallX = edgeX + outDirX * (t / 2);
+
+    const wall = new THREE.Mesh(new THREE.BoxGeometry(t, height, len + t * 0.6), wallMat);
+    wall.position.set(wallX, height / 2, midZ);
+    wall.castShadow = true;
+    wall.receiveShadow = true;
+    parent.add(wall);
+
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(t + 0.08, capH, len + t * 0.8), capMat);
+    cap.position.set(wallX, height + capH / 2, midZ);
+    cap.receiveShadow = true;
+    parent.add(cap);
+
+    const baseStrip = new THREE.Mesh(
+      new THREE.BoxGeometry(0.05, 0.1, len + 0.04),
+      trimMat
+    );
+    baseStrip.position.set(edgeX - outDirX * 0.02, 0.08, midZ);
+    parent.add(baseStrip);
+
+    const ao = new THREE.Mesh(new THREE.PlaneGeometry(0.52, len), aoMat);
+    ao.rotation.x = -Math.PI / 2;
+    ao.position.set(edgeX - outDirX * 0.26, 0.011, midZ);
+    parent.add(ao);
+  };
+
+  const northH = lowNorth ? 0.92 : isCorridor ? 1.55 : 2.15;
+  const southH = isCorridor ? 0.85 : 0.92;
+  const westH = isCorridor ? 1.25 : 1.48;
+  const eastH = lowEast ? 0.92 : isCorridor ? 1.25 : 1.48;
+
+  for (const [x0, x1] of getClosedWallSegments(rect.minX, rect.maxX, (x) =>
+    isExterior(x, rect.minZ - 0.28)
+  )) {
+    placeHorizontalSegment(x0, x1, rect.minZ, -1, northH);
+  }
+  for (const [x0, x1] of getClosedWallSegments(rect.minX, rect.maxX, (x) =>
+    isExterior(x, rect.maxZ + 0.28)
+  )) {
+    placeHorizontalSegment(x0, x1, rect.maxZ, 1, southH);
+  }
+  for (const [z0, z1] of getClosedWallSegments(rect.minZ, rect.maxZ, (z) =>
+    isExterior(rect.minX - 0.28, z)
+  )) {
+    placeVerticalSegment(z0, z1, rect.minX, -1, westH);
+  }
+  for (const [z0, z1] of getClosedWallSegments(rect.minZ, rect.maxZ, (z) =>
+    isExterior(rect.maxX + 0.28, z)
+  )) {
+    placeVerticalSegment(z0, z1, rect.maxX, 1, eastH);
   }
 
-  // Dark baked-look Ambient Occlusion (AO) edge strips along room wall bases
-  const aoThick = 0.62;
-  const northAo = new THREE.Mesh(new THREE.PlaneGeometry(w, aoThick), aoMat);
-  northAo.rotation.x = -Math.PI / 2;
-  northAo.position.set(cx, 0.009, rect.minZ + aoThick / 2);
-  const southAo = northAo.clone();
-  southAo.position.z = rect.maxZ - aoThick / 2;
-  const westAo = new THREE.Mesh(new THREE.PlaneGeometry(aoThick, d), aoMat);
-  westAo.rotation.x = -Math.PI / 2;
-  westAo.position.set(rect.minX + aoThick / 2, 0.009, cz);
-  const eastAo = westAo.clone();
-  eastAo.position.x = rect.maxX - aoThick / 2;
-  parent.add(northAo, southAo, westAo, eastAo);
-
-  if (!skipNorthCurb) {
-    // Cutaway bulkhead curb on north edge for strong spatial orientation
-    const northCap = new THREE.Mesh(new THREE.BoxGeometry(w * 0.48, h, t), wallMat);
-    northCap.position.set(cx, h / 2, rect.minZ);
-    northCap.castShadow = true;
-    northCap.receiveShadow = true;
-    parent.add(northCap);
+  // Grounded corner pillars on rooms for strong architectural silhouette
+  if (!isCorridor) {
+    const pillarGeo = new THREE.BoxGeometry(t * 2, northH * 0.78, t * 2);
+    const corners: Array<[number, number]> = [
+      [rect.minX, rect.minZ],
+      [rect.maxX, rect.minZ],
+      [rect.minX, rect.maxZ],
+      [rect.maxX, rect.maxZ],
+    ];
+    for (const [px, pz] of corners) {
+      const p = new THREE.Mesh(pillarGeo, wallMat);
+      p.position.set(px, (northH * 0.78) / 2, pz);
+      p.castShadow = true;
+      p.receiveShadow = true;
+      parent.add(p);
+      addContactShadowDisc(parent, px, pz, 0.52, 0.52, 0.34);
+    }
   }
+  void w;
+  void d;
+  void cx;
+  void cz;
 }
 
 /**
@@ -275,7 +403,6 @@ export class FacilityScene3D {
   private readonly flashlightTargetLight: THREE.PointLight;
   private readonly strobeLight: THREE.PointLight;
   private readonly spotlightCutscene: THREE.PointLight;
-  private readonly visorCone: THREE.Mesh;
   private readonly agents = new Map<string, AgentRig>();
   private readonly doors: DoorVisual[] = [];
   private readonly terminals: TerminalVisual[] = [];
@@ -349,13 +476,18 @@ export class FacilityScene3D {
     this.scene.background = new THREE.Color(isCryo ? '#061523' : '#04070F');
     this.fog = new THREE.FogExp2(
       isCryo ? '#0B2034' : '#050812',
-      isCryo ? 0.022 : isAegis ? 0.014 : 0.019
+      isCryo ? 0.013 : isAegis ? 0.009 : 0.011
     );
     this.scene.fog = this.fog;
 
-    this.camera = new THREE.PerspectiveCamera(48, aspect, 0.5, isAegis ? 220 : 160);
-    this.camera.position.set(this.localX, 7.6, this.localZ + 9.2);
-    this.camera.lookAt(this.localX, 0.9, this.localZ);
+    this.camera = new THREE.PerspectiveCamera(
+      computeAdaptiveFov(aspect),
+      aspect,
+      0.5,
+      isAegis ? 240 : 180
+    );
+    this.camera.position.set(this.localX, 10.6, this.localZ + 11.8);
+    this.camera.lookAt(this.localX, 0.8, this.localZ - 0.5);
 
     // 3-Point Cinematic Key (Shadow-Casting) + Fill + Rim Lighting
     this.ambientLight = new THREE.AmbientLight(isCryo ? '#BAE6FD' : '#94A3B8', isCryo ? 0.72 : 0.52);
@@ -409,23 +541,6 @@ export class FacilityScene3D {
     );
     this.containmentPod.visible = false;
     this.scene.add(this.containmentPod);
-
-    // Soft translucent directional visor flashlight cone attached to local player facing yaw
-    const coneGeo = new THREE.ConeGeometry(2.3, 6.2, 16, 1, true);
-    coneGeo.rotateX(Math.PI / 2);
-    coneGeo.translate(0, 0, 3.3);
-    this.visorCone = new THREE.Mesh(
-      coneGeo,
-      new THREE.MeshBasicMaterial({
-        color: '#7DD3FC',
-        transparent: true,
-        opacity: 0.08,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      })
-    );
-    this.visorCone.position.set(this.localX, 1.05, this.localZ);
-    this.scene.add(this.visorCone);
 
     this.buildEnvironment();
     this.buildExteriorBackdrop();
@@ -522,6 +637,26 @@ export class FacilityScene3D {
       : this.textures.metalFloorRoughness;
     const roomFloorHex = isCryo ? '#9AD8EB' : '#D5E1EF';
 
+    // Shared visible bulkhead wall materials for every room & corridor perimeter
+    const wallMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(isCryo ? '#8BA6BE' : '#7C8FA6'),
+      roughness: 0.85,
+      metalness: 0.5,
+      emissive: new THREE.Color(isCryo ? '#0C2538' : '#0F172A'),
+      emissiveIntensity: 0.42,
+      map: this.textures.bulkheadWall,
+      normalMap: this.textures.bulkheadWallNormal,
+      normalScale: new THREE.Vector2(0.95, 0.95),
+      roughnessMap: this.textures.bulkheadWallRoughness,
+    });
+    const wallCapMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(isCryo ? '#BAE6FD' : '#94A3B8'),
+      emissive: new THREE.Color(isCryo ? '#0E7490' : '#1E293B'),
+      emissiveIntensity: 0.35,
+      roughness: 0.32,
+      metalness: 0.78,
+    });
+
     for (const room of Object.values(this.layout.rooms)) {
       if (!room) continue;
       const atmColor = isCryo ? '#67E8F9' : ROOM_ATMOSPHERE_COLOR[room.roomId];
@@ -539,7 +674,17 @@ export class FacilityScene3D {
         room.roomId === 'CONTROL' ||
         room.roomId === 'SECURITY' ||
         room.roomId === 'OBSERVATION';
-      addLowRoomWalls(env, room.bounds, this.textures, aoMat, hasNorthViewport);
+      const hasEastViewport = room.roomId === 'CARGO';
+      addCutawayWallsForRect(
+        env,
+        room.bounds,
+        this.layout.walkableRects,
+        wallMat,
+        wallCapMat,
+        atmColor,
+        aoMat,
+        { lowNorth: hasNorthViewport, lowEast: hasEastViewport }
+      );
 
       const light = new THREE.PointLight(atmColor, isCryo ? 13 : isAegis ? 14 : 11.5, isAegis ? 22 : 19, 1.3);
       light.position.set(room.center.x, 4.3, room.center.z);
@@ -626,6 +771,20 @@ export class FacilityScene3D {
           roomFloorNormal,
           roomFloorRough,
           this.textures.metalFloorBump
+        );
+        addCutawayWallsForRect(
+          env,
+          rect,
+          this.layout.walkableRects,
+          wallMat,
+          wallCapMat,
+          isCryo ? '#38BDF8' : '#334155',
+          aoMat,
+          {
+            isCorridor: true,
+            lowNorth: cor.doorId === 'D8',
+            lowEast: cor.doorId === 'D6',
+          }
         );
       }
 
@@ -820,6 +979,7 @@ export class FacilityScene3D {
         missionId: t.missionId,
         beacon,
         ring,
+        halo,
         baseColor: t.color,
       });
     }
@@ -2157,7 +2317,9 @@ export class FacilityScene3D {
 
   public resize(width: number, height: number): void {
     if (height <= 0) return;
-    this.camera.aspect = width / height;
+    const aspect = width / height;
+    this.camera.aspect = aspect;
+    this.camera.fov = computeAdaptiveFov(aspect);
     this.camera.updateProjectionMatrix();
   }
 
@@ -2168,7 +2330,8 @@ export class FacilityScene3D {
     blackoutActive: boolean,
     localContained: boolean,
     assignedMissionIds: readonly string[] = [],
-    driftActive = false
+    driftActive = false,
+    completedMissionIds: readonly string[] = []
   ): {
     x: number;
     z: number;
@@ -2461,52 +2624,66 @@ export class FacilityScene3D {
       attr.needsUpdate = true;
     }
 
-    // 4. Floating spinning Mission Terminal beacons + pulsing rings on assigned tasks
-    const nearbyTerminal = findNearbyTerminal3D(this.localX, this.localZ, this.mapId);
+    // 4. Floating spinning Mission Terminal beacons + pulsing rings (hide/dim completed tasks!)
+    const completedSet = new Set(completedMissionIds);
+    const rawNearbyTerminal = findNearbyTerminal3D(this.localX, this.localZ, this.mapId);
+    const nearbyTerminal =
+      rawNearbyTerminal && !completedSet.has(rawNearbyTerminal.missionId)
+        ? rawNearbyTerminal
+        : null;
     const assignedSet = new Set(assignedMissionIds);
     for (const t of this.terminals) {
-      t.beacon.rotation.y += dt * 1.8;
-      t.beacon.position.y = 1.85 + Math.sin(this.clockSec * 3.2) * 0.14;
+      const isDone = completedSet.has(t.missionId);
       const isNearby = nearbyTerminal?.missionId === t.missionId;
-      const isAssigned = assignedSet.has(t.missionId);
-      const pulseScale = isNearby
-        ? 1.3 + Math.sin(this.clockSec * 8) * 0.12
-        : isAssigned
-        ? 1.15 + Math.sin(this.clockSec * 5) * 0.22
-        : 1;
-      t.ring.scale.setScalar(pulseScale);
-      (t.ring.material as THREE.MeshBasicMaterial).opacity = isNearby
-        ? 0.9
-        : isAssigned
-        ? 0.55 + Math.sin(this.clockSec * 5) * 0.3
-        : 0.25;
+      const isAssigned = !isDone && assignedSet.has(t.missionId);
+      t.beacon.visible = !isDone;
+      t.halo.visible = !isDone;
+      if (isDone) {
+        t.ring.scale.setScalar(0.92);
+        const rMat = t.ring.material as THREE.MeshBasicMaterial;
+        rMat.color.set('#475569');
+        rMat.opacity = 0.22;
+      } else {
+        t.beacon.rotation.y += dt * 1.8;
+        t.beacon.position.y = 1.85 + Math.sin(this.clockSec * 3.2) * 0.14;
+        const pulseScale = isNearby
+          ? 1.3 + Math.sin(this.clockSec * 8) * 0.12
+          : isAssigned
+          ? 1.15 + Math.sin(this.clockSec * 5) * 0.22
+          : 1;
+        t.ring.scale.setScalar(pulseScale);
+        const rMat = t.ring.material as THREE.MeshBasicMaterial;
+        rMat.color.set(t.baseColor);
+        rMat.opacity = isNearby
+          ? 0.9
+          : isAssigned
+          ? 0.55 + Math.sin(this.clockSec * 5) * 0.3
+          : 0.25;
+      }
     }
 
-    // 5. Fog-of-War lighting + directional visor flashlight cone during SENSOR_BLACKOUT
+    // 5. Fog-of-War lighting (no triangular visor cone mesh blocking view!)
     this.fog.density = blackoutActive
-      ? 0.068
+      ? 0.056
       : this.mapId === 'CRYO_STATION_ZERO'
-      ? 0.022
+      ? 0.013
       : this.mapId === 'AEGIS_ORBITAL_STATION'
-      ? 0.014
-      : 0.019;
-    this.ambientLight.intensity = blackoutActive ? 0.18 : this.mapId === 'CRYO_STATION_ZERO' ? 0.72 : 0.52;
-    this.keyLight.intensity = blackoutActive ? 0.22 : 1.45;
+      ? 0.009
+      : 0.011;
+    this.ambientLight.intensity = blackoutActive ? 0.22 : this.mapId === 'CRYO_STATION_ZERO' ? 0.78 : 0.62;
+    this.keyLight.intensity = blackoutActive ? 0.25 : 1.5;
     for (const rl of this.roomLights) {
-      rl.light.intensity = blackoutActive ? rl.baseIntensity * 0.25 : rl.baseIntensity;
+      rl.light.intensity = blackoutActive ? rl.baseIntensity * 0.28 : rl.baseIntensity;
     }
     this.followLight.color.set(blackoutActive ? '#F43F5E' : '#22D3EE');
-    this.followLight.distance = blackoutActive ? 10.5 : 21;
-    this.followLight.position.set(this.localX, 4.2, this.localZ);
+    this.followLight.distance = blackoutActive ? 12.5 : 24;
+    this.followLight.position.set(this.localX, 4.6, this.localZ);
 
-    this.visorCone.position.set(this.localX, 1.05, this.localZ);
-    this.visorCone.rotation.y = this.localYaw;
-    (this.visorCone.material as THREE.MeshBasicMaterial).opacity = blackoutActive ? 0.22 : 0.065;
-    this.flashlightTargetLight.intensity = blackoutActive ? 24 : 5.5;
+    this.flashlightTargetLight.intensity = blackoutActive ? 22 : 4.5;
     this.flashlightTargetLight.position.set(
-      this.localX + Math.sin(this.localYaw) * 3.6,
+      this.localX + Math.sin(this.localYaw) * 3.4,
       1.6,
-      this.localZ + Math.cos(this.localYaw) * 3.6
+      this.localZ + Math.cos(this.localYaw) * 3.4
     );
 
     // Animate CCTV camera LEDs
@@ -2582,20 +2759,21 @@ export class FacilityScene3D {
       const bobY = Math.sin(this.walkBobPhase) * 0.08 * this.walkBobBlend;
       const swayX = Math.cos(this.walkBobPhase * 0.5) * 0.06 * this.walkBobBlend;
 
-      const camHeight = (isClose ? (blackoutActive ? 6.8 : 7.6) : 14.8) + bobY;
-      const camBack = isClose ? 9.1 : 11.4;
+      const camHeight = (isClose ? (blackoutActive ? 8.4 : 10.6) : 20.5) + bobY;
+      const camBack = isClose ? 11.8 : 13.8;
       const desiredCamX = this.localX + swayX;
       const desiredCamZ = this.localZ + camBack;
       this.camera.position.x += (desiredCamX - this.camera.position.x) * damping;
       this.camera.position.z += (desiredCamZ - this.camera.position.z) * damping;
       this.camera.position.y += (camHeight - this.camera.position.y) * damping;
-      this.camera.lookAt(this.localX, (isClose ? 0.9 : 0.5) + bobY * 0.4, this.localZ - 0.35);
+      this.camera.lookAt(this.localX, (isClose ? 0.8 : 0.4) + bobY * 0.4, this.localZ - 0.5);
     }
 
-    // 7. Nearest assigned Mission Terminal compass vector
+    // 7. Nearest uncompleted assigned Mission Terminal compass vector
     let nextTask: NextTaskIndicator | null = null;
     let bestDist = Infinity;
     for (const t of this.layout.terminals) {
+      if (completedSet.has(t.missionId)) continue;
       if (assignedSet.size > 0 && !assignedSet.has(t.missionId)) continue;
       const dx = t.x - this.localX;
       const dz = t.z - this.localZ;

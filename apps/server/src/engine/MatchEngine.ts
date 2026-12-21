@@ -997,6 +997,7 @@ export class MatchEngine {
 
     // Saboteurs and Neutrals can submit tasks that do NOT advance Crew facility progress
     if (player.team !== 'CREW') {
+      player.completedMissionIds.push(missionId);
       this.recordGroundTruth('TASK_COMPLETE', playerId, player.currentRoom, undefined, {
         missionId,
         faked: player.team === 'SABOTEUR',

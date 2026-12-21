@@ -2,7 +2,7 @@ import React from 'react';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useFonts, BarlowCondensed_700Bold, BarlowCondensed_800ExtraBold } from '@expo-google-fonts/barlow-condensed';
 import { JetBrainsMono_500Medium, JetBrainsMono_700Bold } from '@expo-google-fonts/jetbrains-mono';
 import { AgreementGate } from '../src/components/AgreementGate';
@@ -81,14 +81,30 @@ export default function RootLayout() {
 const styles = StyleSheet.create({
   outer: {
     flex: 1,
+    width: '100%',
+    height: '100%',
     backgroundColor: '#050608',
     alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+    ...(Platform.OS === 'web'
+      ? ({ minHeight: '100vh', maxHeight: '100vh' } as object)
+      : {}),
   },
   portraitShell: {
     flex: 1,
     width: '100%',
-    maxWidth: 480,
+    height: '100%',
+    maxWidth: 460,
     backgroundColor: COLORS.bg,
+    overflow: 'hidden',
+    ...(Platform.OS === 'web'
+      ? ({
+          boxShadow: '0 0 40px rgba(0,0,0,0.85)',
+          borderLeft: '1px solid rgba(148,163,184,0.12)',
+          borderRight: '1px solid rgba(148,163,184,0.12)',
+        } as object)
+      : {}),
   },
   errorWrap: {
     flex: 1,
